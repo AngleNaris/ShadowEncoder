@@ -21,7 +21,10 @@ if (!cargoVerMatch || pkg.version !== tauriConf.version || pkg.version !== cargo
 }
 
 const version = pkg.version;
-const releaseRoot = resolve(appRoot, 'src-tauri', 'target', 'release');
+const cargoTargetDirectory = process.env.CARGO_TARGET_DIR
+  ? resolve(appRoot, process.env.CARGO_TARGET_DIR)
+  : resolve(appRoot, 'src-tauri', 'target');
+const releaseRoot = resolve(cargoTargetDirectory, 'release');
 const outDir = resolve(
   process.argv[2] ?? resolve(releaseRoot, 'bundle', 'manager'),
 );
