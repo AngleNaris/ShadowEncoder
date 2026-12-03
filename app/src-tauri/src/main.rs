@@ -28,6 +28,12 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 fn resolve_media_program(program: &str) -> PathBuf {
     #[cfg(target_os = "windows")]
     if matches!(program, "ffmpeg" | "ffprobe") {
+        let variable = if program == "ffmpeg" { "SHADOW_RUNTIME_FFMPEG" } else { "SHADOW_RUNTIME_FFPROBE" };
+        if let Some(path) = std::env::var_os(variable).map(PathBuf::from) {
+            if path.is_absolute() && path.is_file() {
+                return path;
+            }
+        }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 let bundled = dir.join(format!("{program}.exe"));
