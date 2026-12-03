@@ -63,7 +63,8 @@ fn parse_args(args: &[String]) -> Result<ParsedCommand, String> {
     let args = strip_output_flags(args);
     let words = args.iter().map(String::as_str).collect::<Vec<_>>();
     match words.as_slice() {
-        ["help"] => Ok(ParsedCommand::Local(SKILL.to_string())),
+        ["help" | "--help" | "-h"] => Ok(ParsedCommand::Local(SKILL.to_string())),
+        [path @ .., "--help" | "-h"] => Ok(ParsedCommand::Local(command_help(&path.join(" ")).to_string())),
         ["help", "command", command @ ..] if !command.is_empty() => Ok(ParsedCommand::Local(
             command_help(&command.join(" ")).to_string(),
         )),
@@ -515,7 +516,7 @@ fn command_help(command: &str) -> &'static str {
         "workflow validate" => "workflow validate <workflow-id> [--json]\n检查流程结构与必要输入、输出。\n",
         "task start" => "task start <function> --preset <preset-id> --scope selected --revision <n>\n请求 GUI 执行一个非破坏任务。\n",
         "undo" => "undo\n撤回当前 Agent session 最近一个仍可安全撤回的操作。\n",
-        _ => "未提供该命令的独立帮助。运行 shadowencoder-cli help 查看完整 Skill。\n",
+        _ => SKILL,
     }
 }
 
