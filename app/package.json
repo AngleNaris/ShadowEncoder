@@ -1,7 +1,7 @@
 {
   "name": "shadowencoder",
   "private": true,
-  "version": "2.2.8",
+  "version": "2.2.9",
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {
@@ -12,6 +12,7 @@
     "verify:ffmpeg": "node scripts/verify-ffmpeg.mjs",
     "package:windows": "npm run verify:ffmpeg && npm run build:cli && tauri build --features custom-protocol --config src-tauri/tauri.windows.conf.json",
     "package:portable": "npm run package:windows && node scripts/package-portable.mjs",
+    "package:manager": "node scripts/package-manager.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },

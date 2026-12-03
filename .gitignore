@@ -2,6 +2,7 @@
 **/target/
 **/target-*/
 *.exe
+dist-release/
 
 # ffmpeg binaries (per-platform, not committed)
 ffmpeg/win/ffmpeg.exe
@@ -17,6 +18,9 @@ mpv/win/
 # temp / test
 *.log
 app/output/
+output/
+.tmp/
+.codex/
 
 # IDE
 .vscode/

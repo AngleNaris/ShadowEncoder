@@ -25,8 +25,23 @@ use tauri::{Emitter, Manager};
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
+fn resolve_media_program(program: &str) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    if matches!(program, "ffmpeg" | "ffprobe") {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let bundled = dir.join(format!("{program}.exe"));
+                if bundled.is_file() {
+                    return bundled;
+                }
+            }
+        }
+    }
+    PathBuf::from(program)
+}
+
 fn media_command(program: &str) -> Command {
-    let mut command = Command::new(program);
+    let mut command = Command::new(resolve_media_program(program));
     #[cfg(target_os = "windows")]
     command.creation_flags(CREATE_NO_WINDOW);
     command
@@ -4694,6 +4709,21 @@ fn open_url(url: String) -> Result<(), String> {
     if !is_allowed_project_url(&url) {
         return Err("只能打开 ShadowEncoder 官方 GitHub 仓库或 Release 地址".into());
     }
+    if url.to_ascii_lowercase().contains("/releases") {
+        if let Ok(mgr) = std::env::var("SHADOW_MANAGER_EXE") {
+            let mgr_path = PathBuf::from(mgr.trim());
+            if mgr_path.is_file() {
+                return Command::new(mgr_path)
+                    .args(["--product", "shadowencoder"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|error| format!("无法唤起 THE SHADOW Manager: {error}"));
+            }
+        }
+    }
     #[cfg(target_os = "windows")]
     let mut command = media_command("explorer");
     #[cfg(target_os = "macos")]
@@ -6023,7 +6053,132 @@ fn agent_request(
     response
 }
 
+fn probe_media_tool_major_9(dir: &Path, name: &str) -> bool {
+    let candidate = dir.join(format!("{name}.exe"));
+    if !candidate.is_file() {
+        return false;
+    }
+    let mut cmd = Command::new(&candidate);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let Ok(output) = cmd
+        .arg("-version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+    else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let prefix = format!("{name} version ");
+    text.lines()
+        .next()
+        .and_then(|line| line.strip_prefix(&prefix))
+        .and_then(|rest| rest.split('.').next())
+        .and_then(|major| major.parse::<u32>().ok())
+        .map(|major| major == 9)
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+fn probe_libmpv_loadable(dir: &Path) -> bool {
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+
+    let dll = dir.join("libmpv-2.dll");
+    if !dll.is_file() {
+        return false;
+    }
+    let wide: Vec<u16> = dll
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let handle = LoadLibraryW(wide.as_ptr());
+        if handle.is_null() {
+            return false;
+        }
+        FreeLibrary(handle);
+        true
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn probe_libmpv_loadable(_dir: &Path) -> bool {
+    true
+}
+
+fn resolve_shadow_standard_data_dir() -> Option<PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(appdata).join("THE SHADOW").join("ShadowEncoder"))
+}
+
+fn handle_shadow_probe_cli() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    let is_version = args.iter().any(|a| a == "--shadow-version");
+    let is_self_test = args.iter().any(|a| a == "--shadow-self-test");
+    if !is_version && !is_self_test {
+        return None;
+    }
+
+    let version = env!("CARGO_PKG_VERSION");
+    if is_version && !is_self_test {
+        let payload = serde_json::json!({
+            "schemaVersion": 1,
+            "productId": "shadowencoder",
+            "version": version,
+            "ok": true,
+            "checks": [
+                { "id": "version", "ok": true }
+            ]
+        });
+        println!("{payload}");
+        return Some(0);
+    }
+
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    let custom_protocol_ok = cfg!(feature = "custom-protocol");
+    let ffmpeg_ok = probe_media_tool_major_9(&exe_dir, "ffmpeg");
+    let ffprobe_ok = probe_media_tool_major_9(&exe_dir, "ffprobe");
+    let cli_ok = exe_dir.join("shadowencoder-cli.exe").is_file();
+    let libmpv_ok = probe_libmpv_loadable(&exe_dir);
+    let data_dir_ok = resolve_shadow_standard_data_dir()
+        .map(|d| std::fs::create_dir_all(&d).is_ok())
+        .unwrap_or(true);
+
+    let all_ok = custom_protocol_ok && ffmpeg_ok && ffprobe_ok && cli_ok && libmpv_ok && data_dir_ok;
+    let payload = serde_json::json!({
+        "schemaVersion": 1,
+        "productId": "shadowencoder",
+        "version": version,
+        "ok": all_ok,
+        "checks": [
+            { "id": "custom-protocol", "ok": custom_protocol_ok },
+            { "id": "ffmpeg", "ok": ffmpeg_ok },
+            { "id": "ffprobe", "ok": ffprobe_ok },
+            { "id": "cli", "ok": cli_ok },
+            { "id": "libmpv", "ok": libmpv_ok },
+            { "id": "data-dir", "ok": data_dir_ok }
+        ]
+    });
+    println!("{payload}");
+    Some(if all_ok { 0 } else { 1 })
+}
+
 fn main() {
+    if let Some(code) = handle_shadow_probe_cli() {
+        std::process::exit(code);
+    }
+
     if std::env::args_os().any(|argument| argument == "--portable-verify-runtime") {
         if !cfg!(feature = "custom-protocol") {
             eprintln!("portable runtime was built without the custom-protocol feature");
@@ -6035,10 +6190,19 @@ fn main() {
     tauri::Builder::default()
         .manage(mpv_player::MpvState::default())
         .setup(|app| {
-            let app_data_dir = app
-                .path()
-                .app_data_dir()
-                .map_err(|error| std::io::Error::other(format!("无法定位应用数据目录: {error}")))?;
+            let app_data_dir = if std::env::var("SHADOW_MANAGED_PRODUCT_ID").ok().as_deref()
+                == Some("shadowencoder")
+            {
+                let dir = resolve_shadow_standard_data_dir().ok_or_else(|| {
+                    std::io::Error::other("无法定位 THE SHADOW 标准用户数据目录")
+                })?;
+                std::fs::create_dir_all(&dir)?;
+                dir
+            } else {
+                app.path()
+                    .app_data_dir()
+                    .map_err(|error| std::io::Error::other(format!("无法定位应用数据目录: {error}")))?
+            };
             let agent_service = shadowencoder_agent_core::AgentService::open(
                 app_data_dir.join("shadowencoder-agent.sqlite3"),
             )
