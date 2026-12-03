@@ -2769,7 +2769,65 @@ export function AlphaTab() {
 
 /* ========================= 截图 ========================= */
 
+type AgentExport = 'screenshot' | 'gif' | 'webp' | 'segment' | 'sequence';
+function useAgentMediaExport(kind: AgentExport | null) {
+  const fl = useFileList();
+  const t = useTaskRunner();
+  useEffect(() => {
+    if (!kind) return;
+    return registerAgentTaskHandler(kind, task => t.start(async () => {
+      const preset = requireAgentPreset(task.presetSnapshots, task.presetId, kind, task.presetRevision, kind);
+      const params = preset.params;
+      const full = kind === 'sequence' && params.fullDuration === true;
+      const start = full ? 0 : params.startSeconds;
+      const end = params.endSeconds ?? (params.fixedDur ? start + params.fixedVal : undefined);
+      if (!Number.isFinite(start) || start < 0 || (kind !== 'screenshot' && !full && (!Number.isFinite(end) || end <= start))) {
+        throw new Error('请在预设中设置 startSeconds 及有效的 endSeconds 或固定时长');
+      }
+      const cropFields = [params.cropX, params.cropY, params.cropWidth, params.cropHeight];
+      const crop = cropFields.every(v => v === undefined) ? null : {
+        x: params.cropX, y: params.cropY, w: params.cropWidth, h: params.cropHeight,
+      };
+      if (crop && (!cropFields.every(Number.isSafeInteger) || crop.x < 0 || crop.y < 0 || crop.w < 1 || crop.h < 1)) {
+        throw new Error('裁剪需要完整的像素坐标与尺寸');
+      }
+      const encode = kind === 'segment' ? requireAgentPreset(task.presetSnapshots, params.clipPresetId, '编码', 0, 'encode').params : {};
+      const files = await resolveTaskMediaFiles(fl.resolveLeafPaths, task.inputPaths, isVideoPath, t.appendLog);
+      if (!files.length) throw new Error('未选中视频');
+      const output = { ...toOutputSettings(normalizeOutputForm(params), preset.name), uniqueName: true };
+      const w = params.w ?? DEFAULT_EXPORT_DIMENSIONS.width, h = params.h ?? DEFAULT_EXPORT_DIMENSIONS.height;
+      const fps = params.fps ?? 25, quality = params.quality ?? 75;
+      const outputs: string[] = [];
+      const errors: string[] = [];
+      for (const file of files) {
+        if (t.isCancelled()) break;
+        try {
+          const info = await getVideoInfo(file);
+          if (start >= info.duration || (kind !== 'screenshot' && !full && end > info.duration + 0.001) ||
+              (crop && (crop.x + crop.w > info.width || crop.y + crop.h > info.height))) throw new Error('时间或裁剪区域超出素材范围');
+          let path: string;
+          switch (kind) {
+            case 'screenshot': path = await screenshotFrame(file, start, w, h, params.imageFormat ?? 'png', quality, params.pngCompression ?? 6, crop, output); break;
+            case 'gif': path = await exportGif(file, start, end-start, fps, w, h, params.gifCompression ?? 'optimized', crop, output); break;
+            case 'webp': path = await exportWebp(file, start, end-start, fps, w, h, quality, crop, output); break;
+            case 'sequence': path = await exportImageSequence(file, start, full ? info.duration : end-start, fps, w, h, params.imageFormat ?? 'jpg', quality, params.pngCompression ?? 6, crop, output); break;
+            case 'segment': path = await exportSegment(file, start, end-start, fps, w, h, encode.container || 'mp4', crop, output, encode.videoCodec, encode.videoProfile, encode.crf, encode.videoBitrate, encode.pixelFormat, encode.audioCodec, encode.audioBitrate); break;
+          }
+          outputs.push(path);
+        } catch (error) {
+          errors.push(String(error));
+          t.appendLog(String(error));
+        }
+      }
+      if (!outputs.length && errors.length) throw Error(errors.join('\n'));
+      t.setOutputPaths(outputs);
+      return {outputPaths: outputs, detail: `成功 ${outputs.length}，失败 ${errors.length}`};
+    }));
+  }, [kind, fl.resolveLeafPaths, t.start, t.isCancelled, t.appendLog, t.setOutputPaths]);
+}
+
 export function ScreenshotTab() {
+  useAgentMediaExport('screenshot');
   const fl = useFileList();
   const t = useTaskRunner();
   const { output, presetName, setOutputField, applyOutput } = useOutputFormState();
@@ -3077,6 +3135,7 @@ export function ScreenshotTab() {
 /* ========================= 导出 GIF / WebP / 序列帧 / 截取 ========================= */
 
 export function ExportTab({ format }: { format: 'gif' | 'webp' | 'sequence' | 'clip' }) {
+  useAgentMediaExport(format === 'clip' ? 'segment' : format);
   const fl = useFileList();
   const t = useTaskRunner();
   const { output, presetName, setOutputField, applyOutput } = useOutputFormState();

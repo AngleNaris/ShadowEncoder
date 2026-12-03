@@ -1719,13 +1719,15 @@ fn export_image_sequence_blocking(
         .map_err(|_| "序列帧图片格式仅支持 JPEG、PNG、WebP、TIFF 和 BMP".to_string())?;
     let marker = resolve_output_path(&input, output_options.as_ref(), "_frames", extension)?;
     // 序列帧始终按素材落到独立目录；同名素材或重复导出自动追加序号。
-    let output_directory = unique_output_directory(marker.with_extension(""))?;
-    std::fs::create_dir_all(&output_directory).map_err(|error| {
-        format!(
-            "无法创建序列帧输出目录 {}: {error}",
-            output_directory.display()
-        )
-    })?;
+    let directory_base = marker.with_extension("");
+    let output_directory = loop {
+        let candidate = unique_output_directory(directory_base.clone())?;
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("无法创建序列帧输出目录 {}: {error}", candidate.display())),
+        }
+    };
     let crop = sanitize_crop_for_input(&input, crop)?;
     let mut filters = Vec::new();
     if let Some((x, y, crop_width, crop_height)) = crop {

@@ -100,7 +100,8 @@ const BOOLEAN_FIELDS: [&str; 17] = [
     "denoiseEnabled",
 ];
 
-const INTEGER_FIELDS: [&str; 16] = [
+const INTEGER_FIELDS: [&str; 20] = [
+    "cropX", "cropY", "cropWidth", "cropHeight",
     "scaleW",
     "scaleH",
     "scaleEdge",
@@ -119,7 +120,8 @@ const INTEGER_FIELDS: [&str; 16] = [
     "targetFileSizeMb",
 ];
 
-const NUMBER_FIELDS: [&str; 13] = [
+const NUMBER_FIELDS: [&str; 15] = [
+    "startSeconds", "endSeconds",
     "crf",
     "unsharp",
     "denoise",
@@ -263,7 +265,16 @@ pub fn validate_scalar_field(preset_type: &str, field: &str, value: &Value) -> R
     Ok(())
 }
 
+fn range_fields(preset_type: &str) -> &'static [&'static str] {
+    match preset_type {
+        "screenshot" => &["startSeconds", "cropX", "cropY", "cropWidth", "cropHeight"],
+        "gif" | "webp" | "segment" | "sequence" => &["startSeconds", "endSeconds", "cropX", "cropY", "cropWidth", "cropHeight"],
+        _ => &[],
+    }
+}
+
 fn field_allowed(preset_type: &str, field: &str) -> bool {
+    if range_fields(preset_type).contains(&field) { return true; }
     let output = OUTPUT_FIELDS.contains(&field);
     match preset_type {
         "encode" => ENCODE_FIELDS.contains(&field) || field == "outputDirectory",
@@ -339,6 +350,8 @@ fn field_allowed(preset_type: &str, field: &str) -> bool {
 
 fn integer_range(field: &str) -> Option<(i64, i64)> {
     match field {
+        "cropX" | "cropY" => Some((0, 65535)),
+        "cropWidth" | "cropHeight" => Some((1, 65535)),
         "scaleW" | "scaleH" => Some((0, 8192)),
         "scaleEdge" => Some((0, 16384)),
         "w" | "h" => Some((1, 8192)),
@@ -365,6 +378,7 @@ fn validate_integer_range(field: &str, value: i64) -> Result<(), String> {
 
 fn number_range(field: &str) -> Option<(f64, f64)> {
     match field {
+        "startSeconds" | "endSeconds" => Some((0.0, 864000.0)),
         "crf" => Some((0.0, 63.0)),
         "unsharp" => Some((0.0, 1.5)),
         "denoise" => Some((0.0, 10.0)),
@@ -482,7 +496,7 @@ pub fn schema_show(preset_type: &str) -> Option<Value> {
     if !is_preset_type(preset_type) {
         return None;
     }
-    let scalar_fields: Vec<&str> = match preset_type {
+    let mut scalar_fields: Vec<&str> = match preset_type {
         "encode" => ENCODE_FIELDS
             .iter()
             .copied()
@@ -572,6 +586,7 @@ pub fn schema_show(preset_type: &str) -> Option<Value> {
         ],
         _ => Vec::new(),
     };
+    scalar_fields.extend_from_slice(range_fields(preset_type));
     let field_definitions: Map<String, Value> = scalar_fields
         .iter()
         .map(|field| ((*field).to_string(), field_definition(field)))

@@ -75,6 +75,7 @@ const AGENT_TASK_TAB: Record<AgentTaskSnapshot['function'], string> = {
   mix: 'mix',
   check: 'check',
   alpha: 'alpha',
+  screenshot: 'shot', gif: 'gif', webp: 'webp', segment: 'clip', sequence: 'sequence',
   backup: 'dit-backup',
   workflow: 'dit-workflow',
 };
@@ -84,6 +85,7 @@ const AGENT_TASK_LABEL: Record<AgentTaskSnapshot['function'], string> = {
   mix: '混音',
   check: '检测',
   alpha: '透明通道',
+  screenshot: '截图', gif: 'GIF', webp: 'WebP', segment: '截取', sequence: '序列帧',
   backup: '备份',
   workflow: '流程',
 };

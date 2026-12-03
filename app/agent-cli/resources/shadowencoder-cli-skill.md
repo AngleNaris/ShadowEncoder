@@ -129,7 +129,7 @@ shadowencoder-cli task show <task-id> --json
 shadowencoder-cli watch --jsonl
 ```
 
-Supported task functions are `encode`, `mix`, `check`, `alpha`, `backup`, and `workflow`. Backup presets using move are denied. Agent workflows must use a manual trigger and cannot reference a move preset. Player-dependent screenshot, GIF, WebP, and clip jobs are not exposed because their current time/range/crop state is not represented by this protocol.
+Supported task functions are `encode`, `mix`, `check`, `alpha`, `backup`, `workflow`, `screenshot`, `gif`, `webp`, `sequence`, and `segment`. Backup presets using move are denied. Agent workflows must use a manual trigger and cannot reference a move preset. For screenshot, GIF, WebP and segment jobs, set startSeconds on the preset. Moving images also require endSeconds or a fixed duration. For sequence exports, fullDuration=true uses each entire input. Undo verifies the original frame hashes and preserves subsequently added files. Crop values cropX, cropY, cropWidth and cropHeight are optional source pixels and must be supplied together. Segment requires clipPresetId referencing an encode preset. Each task uses its captured preset revision and selected video paths.
 
 Require a terminal task state; do not infer completion from CLI process exit. Outputs must be newly created. A completed task can be undone only while every owned output still exists and matches its completion hash.
 

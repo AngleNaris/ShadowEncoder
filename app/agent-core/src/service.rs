@@ -2471,6 +2471,7 @@ fn start_task(
         "mix" => "mix",
         "check" => "check",
         "alpha" => "alpha",
+        "screenshot" | "gif" | "webp" | "segment" | "sequence" => function,
         "backup" => "backup",
         "workflow" => "workflow",
         _ => {
@@ -2636,7 +2637,12 @@ fn collect_agent_task_preset_snapshots(
 ) -> Result<Vec<PresetSnapshot>, ServiceFailure> {
     let mut snapshots = vec![main_preset.clone()];
     let mut seen = HashSet::from([main_preset.id.clone()]);
-    if function == "check" {
+    if function == "segment" {
+        let encode_id = main_preset.params.get("clipPresetId").and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| ServiceFailure::validation("片段需要 clipPresetId 指向编码预设"))?;
+        collect_task_preset(state, encode_id, "encode", None, &mut snapshots, &mut seen)?;
+    } else if function == "check" {
         collect_check_reference(state, &main_preset.params, &mut snapshots, &mut seen)?;
     } else if function == "workflow" {
         let nodes = main_preset
@@ -2741,7 +2747,21 @@ fn update_task(
     if status == "completed" {
         let mut hashes = BTreeMap::new();
         for path in &task.output_paths {
-            hashes.insert(path.clone(), hash_file(Path::new(path))?);
+            if task.function == "sequence" {
+                let dir = Path::new(path);
+                ensure_frame_directory(dir)?;
+                for entry in std::fs::read_dir(dir).map_err(|e| undo_conflict(e.to_string()))? {
+                    let frame = entry.map_err(|e| undo_conflict(e.to_string()))?.path();
+                    let name = frame.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                    let numbered = name.strip_prefix("frame_").is_some_and(|n| n.len() >= 6 && n.bytes().all(|b| b.is_ascii_digit()));
+                    let image = matches!(frame.extension().and_then(|s| s.to_str()), Some("jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff"));
+                    if numbered && image && frame.is_file() && !frame.is_symlink() {
+                        hashes.insert(frame.to_string_lossy().into_owned(), hash_file(&frame)?);
+                    }
+                }
+            } else {
+                hashes.insert(path.clone(), hash_file(Path::new(path))?);
+            }
         }
         state.task_output_hashes.insert(task_id.to_string(), hashes);
     }
@@ -2810,6 +2830,17 @@ fn validate_agent_workflow(state: &StoredState, params: &Value) -> Result<(), Se
             ));
         }
     }
+    Ok(())
+}
+
+fn ensure_frame_directory(path: &Path) -> Result<(), ServiceFailure> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| undo_conflict(e.to_string()))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 { return Err(undo_conflict("序列帧目录已被重定向")); }
+    }
+    if !meta.is_dir() || meta.is_symlink() { return Err(undo_conflict("无效序列帧目录")); }
     Ok(())
 }
 
@@ -3151,6 +3182,10 @@ fn undo_task_start(
                         "任务没有可验证的输出哈希，拒绝删除",
                     )
                 })?;
+            let sequence = state.tasks[index].function == "sequence";
+            if sequence {
+                for dir in &state.tasks[index].output_paths { ensure_frame_directory(Path::new(dir))?; }
+            }
             for (path, expected_hash) in &hashes {
                 let path_ref = Path::new(path);
                 if !path_ref.is_file() || hash_file(path_ref)? != *expected_hash {
@@ -3161,6 +3196,12 @@ fn undo_task_start(
                 }
             }
             remove_outputs_transactionally(hashes.keys().map(PathBuf::from).collect())?;
+            if sequence {
+                for dir in &state.tasks[index].output_paths {
+                    // Remove only an empty output directory, preserving any later additions.
+                    let _ = std::fs::remove_dir(dir);
+                }
+            }
             let task = &mut state.tasks[index];
             task.status = "undone".into();
             task.detail = "Agent 已撤回任务并移除未修改输出".into();
