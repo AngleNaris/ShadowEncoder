@@ -367,19 +367,25 @@ fn resolve_output_path(
 
 /// 解析 ffmpeg 的 `time=HH:MM:SS.ss` 为秒
 fn parse_time_to_secs(t: &str) -> Option<f32> {
-    let parts: Vec<&str> = t.split(':').collect();
+    let unsigned = t.strip_prefix('-').unwrap_or(t);
+    let parts: Vec<&str> = unsigned.split(':').collect();
     if parts.len() != 3 {
         return None;
     }
     let h: f32 = parts[0].parse().ok()?;
     let m: f32 = parts[1].parse().ok()?;
     let s: f32 = parts[2].parse().ok()?;
-    Some(h * 3600.0 + m * 60.0 + s)
+    let seconds = h * 3600.0 + m * 60.0 + s;
+    Some(if t.starts_with('-') {
+        -seconds
+    } else {
+        seconds
+    })
 }
 
 fn parse_progress(line: &str, duration: f32) -> Option<Progress> {
     let t = line.split("time=").nth(1)?.split_whitespace().next()?;
-    let secs = parse_time_to_secs(t)?;
+    let secs = parse_time_to_secs(t)?.max(0.0);
     let percent = if duration > 0.0 {
         (secs / duration * 100.0).min(100.0)
     } else {
@@ -388,8 +394,8 @@ fn parse_progress(line: &str, duration: f32) -> Option<Progress> {
     let fps = line
         .split("fps=")
         .nth(1)
-        .and_then(|s| s.split(',').next())
-        .and_then(|s| s.trim().parse::<f32>().ok())
+        .and_then(|s| s.split(',').next()?.split_whitespace().next())
+        .and_then(|s| s.parse::<f32>().ok())
         .unwrap_or(0.0);
     Some(Progress {
         percent,
@@ -648,7 +654,8 @@ fn run_with_progress_source(
     let mut stderr_tail = VecDeque::with_capacity(24);
     let mut latest_fps = 0.0_f32;
     let mut latest_time = 0.0_f32;
-    for line in BufReader::new(stderr).lines().flatten() {
+    for bytes in BufReader::new(stderr).split(b'\n').map_while(Result::ok) {
+        let line = String::from_utf8_lossy(&bytes);
         let trimmed = line.trim();
         if let Some(value) = trimmed.strip_prefix("fps=") {
             latest_fps = value.trim().parse::<f32>().unwrap_or(latest_fps);
@@ -698,7 +705,7 @@ fn run_with_progress_source(
             continue;
         }
         if trimmed.starts_with("progress=")
-            || trimmed.starts_with("frame=")
+            || (trimmed.starts_with("frame=") && !trimmed.contains("time="))
             || trimmed.starts_with("bitrate=")
             || trimmed.starts_with("total_size=")
             || trimmed.starts_with("out_time_ms=")
@@ -722,7 +729,7 @@ fn run_with_progress_source(
             if stderr_tail.len() == 24 {
                 stderr_tail.pop_front();
             }
-            stderr_tail.push_back(line);
+            stderr_tail.push_back(line.into_owned());
         }
     }
     let status = active
@@ -5283,6 +5290,19 @@ async fn update_check() -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_fps_from_ffmpeg_stats_line() {
+        let line = "frame=  125 fps= 24.8 q=23.0 size=128KiB time=00:00:05.00 speed=1x";
+        let progress = parse_progress(line, 10.0).unwrap();
+        assert_eq!(progress.fps, 24.8);
+        assert_eq!(progress.percent, 50.0);
+    }
+
+    #[test]
+    fn ffmpeg_negative_timestamp_applies_to_the_whole_duration() {
+        assert_eq!(parse_time_to_secs("-00:01:02.50"), Some(-62.5));
+    }
 
     #[test]
     fn scale_filter_supports_dimensions_and_orientation_aware_edges() {
