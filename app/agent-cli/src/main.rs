@@ -64,7 +64,9 @@ fn parse_args(args: &[String]) -> Result<ParsedCommand, String> {
     let words = args.iter().map(String::as_str).collect::<Vec<_>>();
     match words.as_slice() {
         ["help" | "--help" | "-h"] => Ok(ParsedCommand::Local(SKILL.to_string())),
-        [path @ .., "--help" | "-h"] => Ok(ParsedCommand::Local(command_help(&path.join(" ")).to_string())),
+        [path @ .., "--help" | "-h"] => Ok(ParsedCommand::Local(
+            command_help(&path.join(" ")).to_string(),
+        )),
         ["help", "command", command @ ..] if !command.is_empty() => Ok(ParsedCommand::Local(
             command_help(&command.join(" ")).to_string(),
         )),
@@ -175,11 +177,27 @@ fn parse_args(args: &[String]) -> Result<ParsedCommand, String> {
             },
             Some(required_revision(rest)?),
         )),
-        ["workflow", "validate", workflow_id] => Ok(request(AgentCommand::WorkflowValidate { workflow_id: (*workflow_id).into() }, None)),
+        ["workflow", "validate", workflow_id] => Ok(request(
+            AgentCommand::WorkflowValidate {
+                workflow_id: (*workflow_id).into(),
+            },
+            None,
+        )),
         ["workflow", "script-set", workflow_id, node_id, "--file", path, rest @ ..] => {
-            let script = std::fs::read_to_string(path).map_err(|error| format!("无法读取脚本: {error}"))?;
-            if script.len() > 262144 { return Err("脚本超过 256KB".into()); }
-            Ok(request(AgentCommand::WorkflowNodeSet { workflow_id: (*workflow_id).into(), node_id: (*node_id).into(), field: "script".into(), value: Value::String(script) }, Some(required_revision(rest)?)))
+            let script =
+                std::fs::read_to_string(path).map_err(|error| format!("无法读取脚本: {error}"))?;
+            if script.len() > 262144 {
+                return Err("脚本超过 256KB".into());
+            }
+            Ok(request(
+                AgentCommand::WorkflowNodeSet {
+                    workflow_id: (*workflow_id).into(),
+                    node_id: (*node_id).into(),
+                    field: "script".into(),
+                    value: Value::String(script),
+                },
+                Some(required_revision(rest)?),
+            ))
         }
         ["workflow", "node-add", workflow_id, kind, rest @ ..] => {
             let revision = required_i64_flag(rest, "--revision")?;
