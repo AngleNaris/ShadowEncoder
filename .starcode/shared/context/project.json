@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "revision": 1,
+  "trust": "detected",
+  "profile": {
+    "version": "1.0",
+    "projectKind": "unknown",
+    "languages": [],
+    "frameworks": [],
+    "sourceRoots": [
+      "app"
+    ],
+    "manifests": [],
+    "availableValidation": [],
+    "uiAssets": "none",
+    "browserAutomation": "unavailable",
+    "confidence": "low"
+  },
+  "uiLibrary": null,
+  "detectedAt": "2026-12-07T14:54:04.173Z",
+  "lastOperationId": "01M98FYRWY9ZKGCV6B1X6Y5KKG"
+}

@@ -1,6 +1,6 @@
 # ShadowEncoder Agent CLI 设计
 
-状态：规划完成，尚未实现
+状态：原始架构设计已于 `v2.2.0`–`v2.2.9` 分阶段落地实现（历史归档；当前实装规格与 11 类任务契约请见 [`docs/modules/agent-cli.md`](./modules/agent-cli.md) 及随包 Skill [`app/agent-cli/resources/shadowencoder-cli-skill.md`](../app/agent-cli/resources/shadowencoder-cli-skill.md)）
 
 ## 1. 目标与约束
 
