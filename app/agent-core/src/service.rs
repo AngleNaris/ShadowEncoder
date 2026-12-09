@@ -4043,6 +4043,7 @@ mod tests {
         let _ = std::fs::remove_file(source_path);
     }
 
+    #[cfg(windows)]
     #[test]
     fn path_belongs_to_respects_separator_boundaries_and_drive_case() {
         assert!(path_belongs_to("C:\\media\\a.mp4", "C:\\media\\a.mp4"));
@@ -4050,6 +4051,15 @@ mod tests {
         assert!(path_belongs_to("C:\\media/a.mp4", "C:\\media"));
         assert!(!path_belongs_to("C:\\media2\\a.mp4", "C:\\media"));
         assert!(!path_belongs_to("D:\\media\\a.mp4", "C:\\media"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_belongs_to_respects_posix_boundaries() {
+        assert!(path_belongs_to("/media/片段 a.mp4", "/media"));
+        assert!(!path_belongs_to("/media2/a.mp4", "/media"));
+        assert!(!path_belongs_to("/Media/a.mp4", "/media"));
+        assert!(!path_belongs_to("/media\\a.mp4", "/media"));
     }
 
     fn selected_state(selected: &[&str], groups: Vec<SourceGroup>) -> StoredState {
@@ -4129,18 +4139,21 @@ mod tests {
 
     #[test]
     fn normalize_source_groups_dedupes_and_defaults_labels() {
-        let roots = vec!["C:\\media".to_string()];
+        #[cfg(windows)]
+        let (root, path, duplicate) = ("C:\\media", "C:\\media\\a.mp4", "c:\\media\\a.mp4");
+        #[cfg(not(windows))]
+        let (root, path, duplicate) = ("/media", "/media/a.mp4", "/media/a.mp4");
         let groups = normalize_source_groups(
-            &roots,
+            &[root.to_string()],
             &[SourceGroup {
                 id: "group-a".into(),
                 label: "  ".into(),
-                paths: vec!["C:\\media\\a.mp4".into(), "c:\\media\\a.mp4".into()],
+                paths: vec![path.into(), duplicate.into()],
             }],
         )
         .unwrap();
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].label, "组 1");
-        assert_eq!(groups[0].paths, vec!["C:\\media\\a.mp4".to_string()]);
+        assert_eq!(groups[0].paths, vec![path.to_string()]);
     }
 }

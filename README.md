@@ -120,3 +120,20 @@ npm run package:portable
 ShadowEncoder 基于 [AGPL-3.0-or-later](./LICENSE)。需要说明的是：你的媒体产物不会仅仅因为经过 ShadowEncoder 处理就被 AGPL 约束。
 
 贡献代码请看 [CLA](./CLA.md) 和[贡献指南](./CONTRIBUTING.md)。第三方组件和分发相关的注意事项都整理在 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
+
+## Apple Silicon macOS 本地构建
+
+在原生 arm64 的 Node 22、Rust 和 macOS Command Line Tools 环境中执行：
+
+```sh
+cd app
+npm ci
+scripts/package-macos.sh /absolute/path/to/arm64-media-bin
+python3 scripts/smoke-macos.py
+```
+
+媒体目录须提供可独立运行的 arm64 `ffmpeg` 和 `ffprobe`。构建把它们和原生 Agent CLI 放入 `.app`，再做本机 ad-hoc 签名。制品位于 `app/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/ShadowEncoder.app`。脚本不下载或发布 FFmpeg。对外分发前应固定媒体工具来源、依赖和再分发许可，并完成 Developer ID 签名与公证。
+
+Mac 预览走 WKWebView/AVFoundation 可解码的格式，未使用 Windows/Linux 的 libmpv GPU 预览。默认软编。以 `SHADOWENCODER_VIDEOTOOLBOX=1` 启动时，H.264/HEVC 的单遍 8-bit 固定码率作业可使用 VideoToolbox。需关闭调优（tune）和显式 level，并使用默认或兼容 profile。CRF、两遍、目标体积及其他不兼容的设置保持原有软件编码。硬编先执行一次实际帧编码探测，若不可用则走软件。实际硬编失败会在任务未取消时重试软件编码。
+
+验收脚本使用隔离 HOME 和已签名 GUI 的 Agent IPC 驱动真实转码，分别检查软编、VideoToolbox 和硬编错误后的软件回退。图标生成器沿用 ShadowManager 的方形画布做法。运行时将原始 ICNS 交给 AppKit。macOS 27.0 对静态图标仍可能重新渲染，签名通过不能证明 Finder 或 Dock 的最终像素为直角。

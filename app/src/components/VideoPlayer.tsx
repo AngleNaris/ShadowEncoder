@@ -191,6 +191,10 @@ function releaseNativePlayerLease(playerId: string, lease: symbol) {
   scheduleNativePlayerDestroy(playerId);
 }
 
+function usesNativePreview() {
+  return isTauriRuntime() && !/Macintosh/i.test(navigator.userAgent);
+}
+
 function requiresNativeGpuPreview() {
   return isTauriRuntime()
     && typeof navigator !== 'undefined'
@@ -323,7 +327,7 @@ const VideoPlayerImpl = forwardRef<VideoPlayerHandle, Props>((props, ref) => {
   const [nativeCropAspect, setNativeCropAspect] = useState<number | null>(null);
   const [mpvActive, setMpvActive] = useState(false);
   const [mpvPending, setMpvPending] = useState(() => (
-    isTauriRuntime() && Boolean(props.filePath?.trim())
+    usesNativePreview() && Boolean(props.filePath?.trim())
   ));
   const [mpvAvailable, setMpvAvailable] = useState(false);
   const [mpvRenderer, setMpvRenderer] = useState<PlayerStatus['renderer']>('none');
@@ -825,7 +829,7 @@ const VideoPlayerImpl = forwardRef<VideoPlayerHandle, Props>((props, ref) => {
     // WebView on the same HEVC/ProRes file first can emit an unsupported-codec
     // error before the native worker produces its first frame, incorrectly
     // sending a decodable file down the Blob fallback path.
-    const shouldDeferToMpv = isTauriRuntime() && Boolean(filePathRef.current.trim());
+    const shouldDeferToMpv = usesNativePreview() && Boolean(filePathRef.current.trim());
     if (src && !shouldDeferToMpv) {
       video.src = src;
       video.load();
@@ -892,7 +896,7 @@ const VideoPlayerImpl = forwardRef<VideoPlayerHandle, Props>((props, ref) => {
   // Keep the native player alive while switching feature tabs. The shared
   // initialization promise prevents overlapping remounts from recreating the HWND.
   useEffect(() => {
-    if (!isTauriRuntime() || !props.filePath?.trim()) {
+    if (!usesNativePreview() || !props.filePath?.trim()) {
       setMpvPending(false);
       return undefined;
     }
