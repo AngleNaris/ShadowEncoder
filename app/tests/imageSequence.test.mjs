@@ -73,7 +73,7 @@ test('完整素材序列帧逐文件读取时长并始终使用独立输出目�
   assert.match(tabs, /完整素材长度/);
   assert.match(tabs, /if \(fullMaterialRange\)[\s\S]*await getVideoInfo\(file\)[\s\S]*exportDuration = fileInfo\.duration/);
   assert.match(presets, /key: 'fullDuration', label: '完整素材长度', kind: 'checkbox'/);
-  assert.match(rust, /unique_output_directory\(marker\.with_extension\(""\)\)\?/);
+  assert.match(rust, /unique_output_directory\((?:marker\.with_extension\(""\)|directory_base\.clone\(\))\)\?/);
   assert.match(rust, /output_directory\.join\(format!\("frame_%06d\.\{extension\}"\)\)/);
   assert.match(tabs, /<ui\.AnimatedFieldGrid tight rows=/);
   assert.match(tabs, /format === 'sequence' && imageFormat === 'png'/);

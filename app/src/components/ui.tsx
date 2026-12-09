@@ -68,10 +68,11 @@ export type ContextMenuItem = {
   separatorBefore?: boolean;
 };
 
-export function ContextMenu({ open, x, y, items, onClose }: {
+export function ContextMenu({ open, x, y, anchorTop, items, onClose }: {
   open: boolean;
   x: number;
   y: number;
+  anchorTop?: number;
   items: ContextMenuItem[];
   onClose: () => void;
 }) {
@@ -91,15 +92,19 @@ export function ContextMenu({ open, x, y, items, onClose }: {
     if (!menu) return;
     const bounds = menu.getBoundingClientRect();
     const nextX = Math.max(8, Math.min(x, window.innerWidth - bounds.width - 8));
-    const nextY = Math.max(8, Math.min(y, window.innerHeight - bounds.height - 8));
+    const overflowsBottom = y + bounds.height > window.innerHeight - 8;
+    const flippedY = anchorTop != null && overflowsBottom
+      ? Math.max(8, anchorTop - bounds.height - 4)
+      : null;
+    const nextY = flippedY ?? Math.max(8, Math.min(y, window.innerHeight - bounds.height - 8));
     setPosition({
       x: nextX,
       y: nextY,
       originX: Math.max(0, Math.min(bounds.width, x - nextX)),
-      originY: Math.max(0, Math.min(bounds.height, y - nextY)),
+      originY: flippedY != null ? bounds.height : Math.max(0, Math.min(bounds.height, y - nextY)),
     });
     menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
-  }, [mounted, open, x, y]);
+  }, [anchorTop, mounted, open, x, y]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -398,16 +403,21 @@ export function AnimatedHeight({ children, className }: { children: ReactNode; c
       return;
     }
 
+    outer.style.overflow = 'hidden';
     outer.style.height = `${runningHeight}px`;
     const animation = outer.animate(
       [{ height: `${runningHeight}px` }, { height: `${nextHeight}px` }],
       { duration: 160, easing: 'cubic-bezier(0.2, 0.7, 0.3, 1)' },
     );
     animationRef.current = animation;
-    animation.onfinish = () => {
+    const settle = () => {
+      if (animationRef.current !== animation) return;
       outer.style.height = 'auto';
+      outer.style.removeProperty('overflow');
       animationRef.current = null;
     };
+    animation.onfinish = settle;
+    animation.oncancel = settle;
   });
 
   useEffect(() => () => animationRef.current?.cancel(), []);
@@ -868,6 +878,8 @@ export type ComboBoxOption = {
   value: any;
   tags?: readonly (string | number)[];
   group?: string;
+  disabled?: boolean;
+  description?: string;
 };
 
 function ComboBoxOptionContent({
@@ -910,6 +922,7 @@ export function ComboBox({
   const inRange = options.some((o) => String(o.value) === valStr);
   const handle = (raw: string) => {
     const found = options.find((o) => String(o.value) === raw);
+    if (found?.disabled) return;
     onChange(found ? found.value : raw);
   };
   return (
@@ -937,8 +950,14 @@ export function ComboBox({
             items.push(<ListSubheader key={`group-${o.group}`} className="se-combo-group" disableSticky>{o.group}</ListSubheader>);
           }
           items.push(
-            <MenuItem key={String(o.value)} value={String(o.value)}>
+            <MenuItem
+              key={String(o.value)}
+              value={String(o.value)}
+              disabled={o.disabled}
+              className={o.description ? 'se-combo-menu-item-has-desc' : undefined}
+            >
               <ComboBoxOptionContent option={o} tagAreaWidth={menuTagAreaWidth} />
+              {o.description && <span className="se-combo-option-desc">{o.description}</span>}
             </MenuItem>,
           );
           return items;
@@ -987,10 +1006,10 @@ export function Radio({
 
 /* ── 按钮 ─────────────────────────────────────────────────── */
 export function Button({
-  children, onClick, disabled, primary, minWidth, title, icon, className,
+  children, onClick, disabled, primary, minWidth, title, icon, className, ariaLabel,
 }: {
   children?: ReactNode; onClick?: () => void; disabled?: boolean; primary?: boolean;
-  minWidth?: number; title?: string; icon?: ReactNode; className?: string;
+  minWidth?: number; title?: string; icon?: ReactNode; className?: string; ariaLabel?: string;
 }) {
   const cls = [primary ? 'primary' : '', icon ? 'se-btn-with-icon' : '', className || ''].filter(Boolean).join(' ');
   return (
@@ -1000,6 +1019,7 @@ export function Button({
       onClick={onClick}
       disabled={disabled}
       title={title}
+      aria-label={ariaLabel}
       style={minWidth ? { minWidth } : undefined}
     >
       {icon}

@@ -371,6 +371,7 @@ const VideoPlayerImpl = forwardRef<VideoPlayerHandle, Props>((props, ref) => {
   }), [mpvPlayerId]);
 
   useLayoutEffect(() => subscribeModalLayerPreparation(() => {
+    if (!isTauriRuntime()) return Promise.resolve();
     const generation = ++surfaceGenerationRef.current;
     return queueSurfaceUpdate({ x: 0, y: 0, width: 1, height: 1, visible: false }, generation)
       .then(() => undefined)
@@ -1778,7 +1779,14 @@ const VideoPlayerImpl = forwardRef<VideoPlayerHandle, Props>((props, ref) => {
             <path d="M18 5l-9 7 9 7V5z" />
           </svg>
         </button>
-        <button type="button" className="se-icon-btn" onClick={togglePlay} disabled={!ready || controlsDisabled} title={monitorMode ? '编码进度跟随模式' : (playing ? '暂停' : '播放')}>
+        <button
+          type="button"
+          className="se-icon-btn se-player-play-btn"
+          onClick={togglePlay}
+          disabled={!ready || controlsDisabled}
+          aria-label={playing ? '暂停' : '播放'}
+          title={monitorMode ? '编码进度跟随模式' : (playing ? '暂停' : '播放')}
+        >
           {playing ? (
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="5" y="4" width="5" height="16" /><rect x="14" y="4" width="5" height="16" /></svg>
           ) : (
@@ -1804,6 +1812,7 @@ const VideoPlayerImpl = forwardRef<VideoPlayerHandle, Props>((props, ref) => {
             className={`se-icon-btn se-loop-toggle${props.rangeLooping ? ' active' : ''}`}
             onClick={() => props.onRangeLoopingChange?.(!props.rangeLooping)}
             disabled={!ready || !hasRange || controlsDisabled}
+            aria-label={props.rangeLooping ? '关闭区间循环' : '开启区间循环'}
             aria-pressed={props.rangeLooping === true}
             title={hasRange ? (props.rangeLooping ? '关闭区间循环' : '开启区间循环') : '设置入点和出点后可循环播放'}
           >

@@ -17,7 +17,7 @@ test('script contract accepts preprocessing only and rejects encoding and output
 });
 
 test('sparse encoding presets preserve defaults and transcode accepts numeric form strings', async () => {
-  const tabs = readFileSync(new URL('../src/components/tabs.tsx', import.meta.url), 'utf8');
+  const tabs = readFileSync(new URL('../src/components/tabs.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const start = tabs.indexOf('export function normalizeEncodeParams(');
   const source = tabs.slice(start, tabs.indexOf('\n}\n', start) + 3);
   const normalizedExports = {};

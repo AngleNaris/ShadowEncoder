@@ -6,14 +6,16 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useState,
   useRef,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import * as ui from './ui';
 import { invoke } from '@tauri-apps/api/core';
-import { IconClose, IconCheckShield, IconPlus, IconExport, IconImport, IconTrash, IconCopy, IconSettings } from './icons';
+import { IconClose, IconCheckShield, IconPlus, IconExport, IconImport, IconTrash, IconCopy, IconMore, IconSettings } from './icons';
 import { useModalLayerRegistration } from '../lib/modalLayer';
 import {
   DEFAULT_OUTPUT_FORM,
@@ -486,13 +488,14 @@ export interface PresetBuilderCtx {
 }
 
 function AnimatedPresetList({
-  presets, editingId, dragIndex, overIndex, onSelect, onDragStart, onDragOver, onDrop, onDragEnd,
+  presets, editingId, dragIndex, overIndex, onSelect, onRowContextMenu, onDragStart, onDragOver, onDrop, onDragEnd,
 }: {
   presets: Preset[];
   editingId: string | null;
   dragIndex: number | null;
   overIndex: number | null;
   onSelect: (id: string) => void;
+  onRowContextMenu: (preset: Preset, x: number, y: number) => void;
   onDragStart: (index: number) => (event: React.DragEvent) => void;
   onDragOver: (index: number) => (event: React.DragEvent) => void;
   onDrop: (index: number) => (event: React.DragEvent) => void;
@@ -516,11 +519,17 @@ function AnimatedPresetList({
               overIndex === index && dragIndex !== index ? 'drag-over' : '',
             ].filter(Boolean).join(' ')}
             onClick={() => onSelect(preset.id)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onSelect(preset.id);
+              onRowContextMenu(preset, event.clientX, event.clientY);
+            }}
             onDragStart={onDragStart(index)}
             onDragOver={onDragOver(index)}
             onDrop={onDrop(index)}
             onDragEnd={onDragEnd}
-            title={`${preset.name}（拖拽可调整顺序）`}
+            title={`${preset.name}（拖拽可调整顺序 · 右键更多操作）`}
           >
             <span className="se-preset-grip" aria-hidden>⋮⋮</span>
             <span className="se-preset-list-name">{preset.name}</span>
@@ -559,11 +568,33 @@ export function PresetManageDialog({
   children: React.ReactNode;
 }) {
   useModalLayerRegistration(!closing);
+  const titleId = useId();
   const fileRef = useRef<HTMLInputElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const [importErr, setImportErr] = useState<string | null>(null);
+  const [actionsMenu, setActionsMenu] = useState<{ x: number; y: number; anchorTop?: number } | null>(null);
   const dragIndexRef = useRef<number | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [overIndex, setOverIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    return () => {
+      previousFocusRef.current?.focus();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (closing) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !actionsMenu) {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [actionsMenu, closing, onClose]);
 
   const clearDragState = () => {
     dragIndexRef.current = null;
@@ -610,18 +641,21 @@ export function PresetManageDialog({
     reader.readAsText(f);
   };
 
-  return (
+  return createPortal(
     <div className={`se-dialog-backdrop${closing ? ' is-closing' : ''}`} onClick={onClose}>
       <div
         className={`se-dialog se-preset-dialog${compact ? ' se-preset-dialog--compact' : ''}${scrollEditor ? ' se-preset-dialog--scroll-edit' : ''}${closing ? ' is-closing' : ''}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         onClick={(e) => e.stopPropagation()}
         onAnimationEnd={(event) => {
           if (event.target === event.currentTarget && closing && event.animationName === 'se-dialog-out') onExited();
         }}
       >
         <div className="se-dialog-head">
-          <span className="se-dialog-title">{title}</span>
-          <button className="se-dialog-close" onClick={onClose} title="关闭">
+          <span className="se-dialog-title" id={titleId}>{title}</span>
+          <button type="button" className="se-dialog-close" onClick={onClose} title="关闭" aria-label="关闭">
             <IconClose size={14} />
           </button>
         </div>
@@ -636,6 +670,7 @@ export function PresetManageDialog({
                   dragIndex={dragIndex}
                   overIndex={overIndex}
                   onSelect={onSelect}
+                  onRowContextMenu={(_preset, x, y) => setActionsMenu({ x, y })}
                   onDragStart={onDragStart}
                   onDragOver={onDragOver}
                   onDrop={onDrop}
@@ -644,11 +679,35 @@ export function PresetManageDialog({
               </div>
               <div className="se-preset-list-actions">
                 <ui.Button className="se-btn-new" onClick={onNew} icon={<IconPlus size={15} />} title="新建空白预设">新建</ui.Button>
-                <ui.Button onClick={onCopy} disabled={!editingId} icon={<IconCopy size={15} />} title="复制当前预设为新预设">复制</ui.Button>
-                <ui.Button className="se-btn-danger" onClick={onDelete} disabled={!editingId} icon={<IconTrash size={15} />} title="删除当前预设">删除</ui.Button>
-                <ui.Button onClick={() => fileRef.current?.click()} icon={<IconImport size={15} />} title="导入预设">导入</ui.Button>
-                <ui.Button onClick={onExport} icon={<IconExport size={15} />} title="导出全部预设">导出</ui.Button>
+                <button
+                  type="button"
+                  className="se-icon-btn se-preset-more-btn"
+                  aria-haspopup="menu"
+                  aria-expanded={actionsMenu !== null}
+                  aria-label="更多预设操作"
+                  title="更多预设操作（复制 / 导入 / 导出 / 删除）"
+                  data-kfl-overflow="true"
+                  onClick={(event) => {
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    setActionsMenu({ x: rect.left, y: rect.bottom + 4, anchorTop: rect.top });
+                  }}
+                >
+                  <IconMore size={15} />
+                </button>
               </div>
+              <ui.ContextMenu
+                open={actionsMenu !== null}
+                x={actionsMenu?.x ?? 0}
+                y={actionsMenu?.y ?? 0}
+                anchorTop={actionsMenu?.anchorTop}
+                onClose={() => setActionsMenu(null)}
+                items={[
+                  { label: '复制当前预设', icon: <IconCopy size={14} />, disabled: !editingId, onSelect: onCopy },
+                  { label: '导入预设', icon: <IconImport size={14} />, separatorBefore: true, onSelect: () => fileRef.current?.click() },
+                  { label: '导出全部预设', icon: <IconExport size={14} />, disabled: presets.length === 0, onSelect: onExport },
+                  { label: '删除当前预设', icon: <IconTrash size={14} />, danger: true, separatorBefore: true, disabled: !editingId, onSelect: onDelete },
+                ]}
+              />
               <input ref={fileRef} type="file" accept="application/json,.json" style={{ display: 'none' }} onChange={handleImportFile} />
               {importErr && <div className="se-warn-label">{importErr}</div>}
             </aside>
@@ -663,7 +722,8 @@ export function PresetManageDialog({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

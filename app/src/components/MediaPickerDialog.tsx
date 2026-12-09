@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   IconCaretDown,
   IconCaretUp,
@@ -182,13 +183,22 @@ export function MediaPickerDialog({ open, onClose, onConfirm }: {
     void navigate(null);
   }, [navigate, open]);
 
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
   useEffect(() => {
     if (!open) return;
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      previousFocusRef.current?.focus();
+    };
   }, [onClose, open]);
 
   const toggle = (entry: SelectedMedia) => {
@@ -283,7 +293,7 @@ export function MediaPickerDialog({ open, onClose, onConfirm }: {
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div className="se-dialog-backdrop" onMouseDown={(event) => {
       if (event.target === event.currentTarget) onClose();
     }}>
@@ -293,7 +303,7 @@ export function MediaPickerDialog({ open, onClose, onConfirm }: {
             <span className="se-dialog-title" id="se-media-picker-title">添加素材</span>
             <span className="se-count-chip">{selected.size}</span>
           </div>
-          <button className="se-dialog-close" onClick={onClose} title="关闭">
+          <button type="button" className="se-dialog-close" onClick={onClose} title="关闭" aria-label="关闭">
             <IconClose size={14} />
           </button>
         </div>
@@ -480,6 +490,7 @@ export function MediaPickerDialog({ open, onClose, onConfirm }: {
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

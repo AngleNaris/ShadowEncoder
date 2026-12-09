@@ -129,7 +129,7 @@ test('所有条件参数行统一复用共享行补位动画', async () => {
   assert.doesNotMatch(theme, /se-field-collapse/);
 });
 
-test('所有输入型控件共用单层焦点描边', async () => {
+test('所有输入型控件共用单层焦点描边且无焦点外框阴影', async () => {
   const [theme, muiTheme] = await Promise.all([
     readFile(new URL('../src/styles/theme.css', import.meta.url), 'utf8'),
     readFile(new URL('../src/lib/muiTheme.ts', import.meta.url), 'utf8'),
@@ -137,18 +137,19 @@ test('所有输入型控件共用单层焦点描边', async () => {
 
   assert.match(theme, /--primary:\s*var\(--accent-primary, #6d5da5\);/);
   assert.match(theme, /--ctrl-focus-border:\s*var\(--primary\);/);
-  assert.match(theme, /--ctrl-focus-shadow:\s*0 0 12px -2px rgba\(var\(--primary-rgb\), 0\.4\);/);
+  assert.match(theme, /--ctrl-focus-shadow:\s*none;/);
   assert.doesNotMatch(theme, /--ctrl-focus-shadow:[^;]*(?:inset\s+)?0 0 0 1px/);
-  assert.match(theme, /input:focus, select:focus, textarea:focus\s*\{[\s\S]*box-shadow:\s*var\(--ctrl-focus-shadow\)/);
+  assert.match(theme, /:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+  assert.match(theme, /input:focus, select:focus, textarea:focus\s*\{[\s\S]*border-color:\s*var\(--ctrl-focus-border\)/);
   assert.match(theme, /\.se-num input:hover:not\(:disabled\):not\(:focus\)/);
   assert.match(theme, /\.se-drop-input:hover:not\(:disabled\):not\(:focus\)/);
   assert.match(theme, /\.se-media-picker-address input:hover:not\(:disabled\):not\(:focus\)/);
   assert.match(theme, /\.se-tag-input:hover:not\(\.is-disabled\):not\(:focus-within\)/);
-  assert.match(theme, /\.se-tag-input:focus-within\s*\{[\s\S]*box-shadow:\s*var\(--ctrl-focus-shadow\)/);
+  assert.match(theme, /\.se-tag-input:focus-within\s*\{[\s\S]*border-color:\s*var\(--ctrl-focus-border\)/);
   assert.match(theme, /\.se-tag-input\s*>\s*input:focus\s*\{\s*background:\s*transparent;\s*box-shadow:\s*none;/);
   assert.match(muiTheme, /Mui-focused \.MuiOutlinedInput-notchedOutline[\s\S]*borderColor:\s*"var\(--ctrl-focus-border[\s\S]*boxShadow:\s*"none"/);
   assert.match(muiTheme, /&:hover:not\(\.Mui-focused\) \.MuiOutlinedInput-notchedOutline/);
-  assert.match(muiTheme, /"&\.Mui-focused"[\s\S]*boxShadow:\s*"var\(--ctrl-focus-shadow[\s\S]*outline:\s*"none"/);
+  assert.match(muiTheme, /"&\.Mui-focused"[\s\S]*boxShadow:\s*"var\(--ctrl-focus-shadow, none\)"[\s\S]*outline:\s*"none"/);
   assert.match(muiTheme, /MuiSelect-select:focus-visible[\s\S]*outline:\s*"none"/);
   assert.match(theme, /\.se-animated-list-item:not\(\.is-entering\):not\(\.is-exiting\)\s*>\s*\.se-animated-list-item-inner\s*\{\s*overflow:\s*visible;/);
   assert.match(theme, /\.se-collapse\.is-open\s*>\s*\.se-collapse-inner\s*\{\s*overflow:\s*visible;/);

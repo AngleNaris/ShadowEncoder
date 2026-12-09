@@ -343,8 +343,28 @@ export function IconImport({ size, className }: IconProps) {
 export function IconCopy({ size, className }: IconProps) {
   return (
     <Svg size={size} className={className}>
-      <rect x="9" y="9" width="11" height="11" rx="1" />
+      <rect x="9" y="9" width="11" height="11" />
       <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" />
+    </Svg>
+  );
+}
+
+/** 更多操作（三点溢出菜单） */
+export function IconMore({ size, className }: IconProps) {
+  return (
+    <Svg size={size} className={className}>
+      <rect x="4" y="10.5" width="3" height="3" fill="currentColor" stroke="none" />
+      <rect x="10.5" y="10.5" width="3" height="3" fill="currentColor" stroke="none" />
+      <rect x="17" y="10.5" width="3" height="3" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
+
+/** 就绪勾选 */
+export function IconCheck({ size, className }: IconProps) {
+  return (
+    <Svg size={size} className={className}>
+      <path d="M5 12l4.5 4.5L19 7" />
     </Svg>
   );
 }

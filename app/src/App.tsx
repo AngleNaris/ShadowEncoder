@@ -1,5 +1,6 @@
 // ShadowEncoder 主框架 —— 左侧导航轨 + 三列工作区：共享素材 | 工具参数 | 结果
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { EncodeTab, MixTab, CheckTab, AlphaTab, ScreenshotTab, ExportTab, TaskRunnerProvider, useTaskRunner } from "./components/tabs";
 import { DitBackupTab, DitWorkflowTab } from "./components/DitTabs";
 import { MediaPickerDialog } from "./components/MediaPickerDialog";
@@ -91,7 +92,7 @@ const AGENT_TASK_LABEL: Record<AgentTaskSnapshot['function'], string> = {
 };
 
 // Tauri 运行时会用 getVersion() 读取真实版本号；此处仅作浏览器直开 Vite 时的回退值
-const FALLBACK_APP_VERSION = "2.2.8";
+const FALLBACK_APP_VERSION = "2.2.9";
 const PROJECT_GITHUB_URL = "https://github.com/AngleNaris/shadowencoder";
 
 const THEME_ACCENT_OPTIONS = [
@@ -124,6 +125,21 @@ function UpdateDialog({ onClose, version }: { onClose: () => void; version: stri
   useModalLayerRegistration();
   const [info, setInfo] = useState<UpdateCheckInfo | null>(null);
   const [checking, setChecking] = useState(false);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      previousFocusRef.current?.focus();
+    };
+  }, [onClose]);
   const check = useCallback(async () => {
     setChecking(true);
     try {
@@ -151,12 +167,18 @@ function UpdateDialog({ onClose, version }: { onClose: () => void; version: stri
   const displayedVersion = (info?.update_available ? info.latest_version : info?.current_version) || version;
   const repositoryUrl = info?.release_url || PROJECT_GITHUB_URL;
 
-  return (
+  return createPortal(
     <div className="se-dialog-backdrop" onClick={onClose}>
-      <div className="se-dialog se-update-dialog" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="se-dialog se-update-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="应用更新"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="se-dialog-head">
           <span className="se-dialog-title">应用更新</span>
-          <button className="se-dialog-close" onClick={onClose} title="关闭">
+          <button type="button" className="se-dialog-close" onClick={onClose} title="关闭" aria-label="关闭">
             <IconClose size={14} />
           </button>
         </div>
@@ -223,7 +245,8 @@ function UpdateDialog({ onClose, version }: { onClose: () => void; version: stri
           </ui.Button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -246,6 +269,21 @@ function AppSettingsDialog({
 }) {
   useModalLayerRegistration();
   const [accentDraft, setAccentDraft] = useState(accentColor.toUpperCase());
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      previousFocusRef.current?.focus();
+    };
+  }, [onClose]);
   useEffect(() => setAccentDraft(accentColor.toUpperCase()), [accentColor]);
   const options: { value: ThemePreference; label: string }[] = [
     { value: 'system', label: '跟随系统' },
@@ -259,12 +297,18 @@ function AppSettingsDialog({
     onAccentColorChange(normalized);
   };
 
-  return (
+  return createPortal(
     <div className="se-dialog-backdrop" onClick={onClose}>
-      <div className="se-dialog se-settings-dialog" onClick={(event) => event.stopPropagation()}>
+      <div
+        className="se-dialog se-settings-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="应用设置"
+        onClick={(event) => event.stopPropagation()}
+      >
         <div className="se-dialog-head">
           <span className="se-dialog-title">应用设置</span>
-          <button className="se-dialog-close" onClick={onClose} title="关闭">
+          <button type="button" className="se-dialog-close" onClick={onClose} title="关闭" aria-label="关闭">
             <IconClose size={14} />
           </button>
         </div>
@@ -352,7 +396,8 @@ function AppSettingsDialog({
           <ui.Button icon={<IconClose size={14} />} onClick={onClose}>关闭</ui.Button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

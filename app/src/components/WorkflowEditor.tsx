@@ -6,6 +6,7 @@ import {
   ControlButton,
   Controls,
   Handle,
+  Panel,
   Position,
   ReactFlow,
   ReactFlowProvider,
@@ -468,11 +469,12 @@ function WorkflowGraphCanvas({ graph, issue, onChange, disabled, presets, remova
         proOptions={{ hideAttribution: true }}
       >
         <Background variant={BackgroundVariant.Dots} gap={20} size={1} />
-        <Controls showInteractive={false} position="bottom-right">
+        <Controls showInteractive={false} position="bottom-right" />
+        <Panel position="top-right" className="se-workflow-canvas-tools">
           <ControlButton aria-label="撤销" title="撤销" disabled={disabled || !canUndo} onClick={onUndo}><IconUndo size={15} /></ControlButton>
           <ControlButton aria-label="重做" title="重做" disabled={disabled || !canRedo} onClick={onRedo}><IconRedo size={15} /></ControlButton>
           <ControlButton aria-label="画布操作说明" title="画布操作说明" onClick={() => helpDialogRef.current?.showModal()}><IconHelp size={15} /></ControlButton>
-        </Controls>
+        </Panel>
       </ReactFlow>
       {issue && <div className="se-workflow-validation" role="status">{issue}</div>}
       <ui.ContextMenu open={Boolean(menu)} x={menu?.x ?? 0} y={menu?.y ?? 0} items={contextItems} onClose={() => setMenu(null)} />

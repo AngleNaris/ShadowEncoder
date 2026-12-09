@@ -1,5 +1,6 @@
 // ShadowEncoder 8 个功能标签页 —— 共享素材列表 + 处理选中 / 批量处理
 import React, { useRef, useState, useEffect, useLayoutEffect, useCallback, ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import * as ui from './ui';
 import { ResizeHandle } from './ResizeHandle';
 import VideoPlayer, { VideoPlayerHandle, CropRectResult } from './VideoPlayer';
@@ -1042,11 +1043,13 @@ function PresetBuilder({ ctx }: PresetBuilderProps) {
             <input className="se-drop-input" value={form.name} placeholder="例如：点歌屏 1080p" onChange={(e) => set('name', e.target.value)} />
           </div>
 
-          <div className="se-preset-tabs">
+          <div className="se-preset-tabs" role="tablist" aria-label="编码参数分类">
             {TABS.map((t, i) => (
               <button
                 key={t}
                 type="button"
+                role="tab"
+                aria-selected={tab === i}
                 className={`se-preset-tab${tab === i ? ' active' : ''}`}
                 onClick={() => setTab(i)}
               >{t}</button>
@@ -1567,7 +1570,7 @@ function TaskFailureDialog({ message, logs, onClose }: { message: string; logs: 
     window.setTimeout(() => setCopied(false), 1200);
   };
 
-  return (
+  return createPortal(
     <div className="se-dialog-backdrop" onClick={onClose}>
       <div
         className="se-dialog se-task-error-dialog"
@@ -1578,7 +1581,7 @@ function TaskFailureDialog({ message, logs, onClose }: { message: string; logs: 
       >
         <div className="se-dialog-head">
           <span className="se-dialog-title" id="se-task-error-title">任务失败</span>
-          <button type="button" className="se-dialog-close" onClick={onClose} title="关闭">
+          <button type="button" className="se-dialog-close" onClick={onClose} title="关闭" aria-label="关闭">
             <IconClose size={14} />
           </button>
         </div>
@@ -1590,7 +1593,8 @@ function TaskFailureDialog({ message, logs, onClose }: { message: string; logs: 
           <ui.Button primary icon={<IconClose size={14} />} onClick={onClose}>关闭</ui.Button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -1946,7 +1950,7 @@ async function cropForTarget(
 }
 
 /** 处理选中 / 批量处理 —— 两行整齐布局 + 图标 */
-function ProcessButtons({
+export function ProcessButtons({
   running,
   selectedCount,
   totalCount,
@@ -2068,7 +2072,7 @@ function onlyFiles(paths: string[]) {
   return paths.filter((p) => !p.endsWith('/') && !p.endsWith('\\'));
 }
 
-async function resolveTaskMediaFiles(
+export async function resolveTaskMediaFiles(
   resolveLeafPaths: (paths: string[]) => Promise<string[]>,
   targets: string[],
   accepts: (path: string) => boolean,
@@ -2107,7 +2111,7 @@ function requireAgentPreset(
   return preset;
 }
 
-function fileLogEvent(
+export function fileLogEvent(
   kind: 'file_start' | 'file_end',
   path: string,
   index: number,

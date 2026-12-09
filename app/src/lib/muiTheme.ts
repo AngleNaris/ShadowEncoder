@@ -94,7 +94,7 @@ export function createMuiTheme(
             },
             "&.Mui-focused": {
               backgroundColor: "var(--ctrl-focus-bg, #15131a)",
-              boxShadow: "var(--ctrl-focus-shadow, 0 0 12px -2px rgba(109, 93, 165, 0.4))",
+              boxShadow: "var(--ctrl-focus-shadow, none)",
               outline: "none",
             },
             "& .MuiSelect-select:focus-visible": { outline: "none" },

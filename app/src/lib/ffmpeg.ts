@@ -275,6 +275,9 @@ export function pickPath(kind: 'file' | 'dir'): Promise<string | null> {
 
 /** 枚举内置素材浏览器中的目录，支持在一个窗口内混选文件和目录。 */
 export function listMediaDirectory(path?: string | null): Promise<MediaBrowserListing> {
+  if (!isTauriRuntime()) {
+    return Promise.reject(new Error('本地目录浏览仅在桌面客户端中可用，当前为浏览器预览模式'));
+  }
   return invoke<MediaBrowserListing>('list_media_directory', { path: path || null });
 }
 
@@ -570,6 +573,9 @@ export function runDitBackup(request: DitBackupRequest) {
   return invoke<DitBackupSummary>('dit_backup', { request });
 }
 export function updateCheck() {
+  if (!isTauriRuntime()) {
+    return Promise.reject(new Error('版本更新检查仅在桌面客户端中可用，当前为浏览器预览模式'));
+  }
   return invoke<any>('update_check');
 }
 export function openUrl(url: string) {

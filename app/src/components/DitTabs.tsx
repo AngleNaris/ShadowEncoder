@@ -488,9 +488,10 @@ function BackupFields({ value, onChange, disabled }: {
           />
           <ui.Button className="se-icon-btn" icon={<IconFolder size={14} />} title="选择目标目录" onClick={() => chooseDestination(destination.id)} disabled={disabled} />
           <ui.Button
-            className="se-icon-btn se-btn-danger"
+            className="se-icon-btn se-btn-danger se-dit-destination-remove"
             icon={<IconTrash size={14} />}
             title="移除目标目录"
+            ariaLabel="移除目标目录"
             onClick={() => removeDestination(destination.id)}
             disabled={disabled || value.destinations.length === 1}
           />

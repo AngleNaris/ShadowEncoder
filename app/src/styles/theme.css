@@ -56,7 +56,7 @@
   --ctrl-border-hover: var(--accent-control-hover, #605870);
   --ctrl-focus-border: var(--primary);
   --ctrl-focus-bg: var(--surface);
-  --ctrl-focus-shadow: 0 0 12px -2px rgba(var(--primary-rgb), 0.4);
+  --ctrl-focus-shadow: none;
   --ctrl-disabled-bg: var(--surface);
   --ctrl-disabled-border: var(--border);
 
@@ -117,7 +117,7 @@
   --ctrl-border-hover: var(--accent-control-hover, #93899f);
   --ctrl-focus-border: var(--primary);
   --ctrl-focus-bg: var(--surface);
-  --ctrl-focus-shadow: 0 0 12px -2px rgba(var(--primary-rgb), 0.26);
+  --ctrl-focus-shadow: none;
   --ctrl-disabled-bg: var(--surface-3);
   --ctrl-disabled-border: var(--border);
 
@@ -160,10 +160,9 @@ html, body, #root {
 ::-webkit-scrollbar-thumb { background: var(--surface-4); }
 ::-webkit-scrollbar-thumb:hover { background: var(--primary); }
 
-/* 统一焦点环（键盘可达性） */
+/* 统一克制焦点态（KFL INT-2/INT-3：零 outline / 零 box-shadow 外框，由各控件调色板边框/背景/文字反馈） */
 :focus-visible {
-  outline: 1px solid var(--primary);
-  outline-offset: 1px;
+  outline: none;
 }
 
 /* ═══════════ 按钮 ═══════════ */
@@ -202,6 +201,11 @@ button:hover:not(:disabled) {
   border-color: var(--ctrl-border-hover);
   color: var(--text);
 }
+button:focus-visible:not(:disabled) {
+  border-color: var(--primary);
+  background: var(--surface-3);
+  color: var(--text);
+}
 button:active:not(:disabled) { transform: translateY(1px); }
 button:disabled {
   color: var(--text-faint);
@@ -221,6 +225,11 @@ button.primary:hover:not(:disabled) {
   border-color: var(--ctrl-border-hover);
   color: var(--primary-hover-on);
   box-shadow: 0 4px 16px -4px rgba(var(--primary-rgb), 0.55);
+}
+button.primary:focus-visible:not(:disabled) {
+  background: var(--primary-hover);
+  border-color: var(--primary-bright);
+  color: var(--primary-hover-on);
 }
 button.primary:active:not(:disabled) { background: var(--primary-active); }
 /* 主按钮禁用态：必须覆盖 button.primary 的同优先级背景（否则不变色） */
@@ -252,7 +261,21 @@ button.se-btn-span2 { grid-column: span 2; }
   opacity: 0;
   width: 0;
   height: 0;
+  border: 0;
+  outline: none;
+  box-shadow: none;
   pointer-events: none;
+}
+.se-check-input:focus,
+.se-check-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border: 0;
+}
+.se-check-input:focus-visible + .se-check-box,
+.se-check-input:focus-visible + .se-radio-box {
+  border-color: var(--primary);
+  background: var(--primary-softer);
 }
 .se-check, .se-radio {
   display: inline-flex;
@@ -463,8 +486,8 @@ select option { background: var(--surface-2); color: var(--text); }
 }
 
 /* ═══════════ 应用外壳：导航轨 + 主区 ═══════════ */
-.se-app-frame { position: relative; height: 100%; overflow: hidden; }
-.se-app { display: flex; flex-direction: row; height: 100%; overflow: hidden; background: var(--bg); }
+.se-app-frame { position: relative; height: 100%; overflow: visible; }
+.se-app { display: flex; flex-direction: row; height: 100%; overflow: visible; background: var(--bg); }
 .se-main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
 
 /* 任务运行时仅锁定可变更任务上下文的区域。 */
@@ -507,6 +530,11 @@ button.se-rail-brand:active:not(:disabled) {
   color: inherit;
   border-color: var(--border);
   transform: none;
+}
+button.se-rail-brand:focus-visible:not(:disabled) {
+  background: var(--surface);
+  color: inherit;
+  border-color: var(--primary);
 }
 .se-rail-brand-mark {
   width: 60px;
@@ -616,26 +644,27 @@ button.se-rail-brand:active:not(:disabled) {
 }
 .se-rail-nav {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 6px 0;
+  padding: 4px 0;
 }
-.se-rail-group { padding: 4px 0 6px; }
-.se-rail-group + .se-rail-group { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 10px; }
+.se-rail-group { padding: 2px 0 4px; }
+.se-rail-group + .se-rail-group { border-top: 1px solid var(--border); margin-top: 2px; padding-top: 6px; }
 .se-rail-group-label {
   font-size: 9px;
   color: var(--text-faint);
   text-align: center;
   letter-spacing: 0.15em;
-  margin-bottom: 4px;
+  margin-bottom: 2px;
   user-select: none;
 }
 .se-rail-item {
   /* 滚动条吃掉右侧 4px 时补回同宽：高亮铺满整条导航轨，紧贴左右边缘，
      内容与底部按钮保持对齐居中；无滚动条时该变量为 0，宽度即 100% */
   width: calc(100% + var(--se-scrollbar-width, 0px));
-  min-height: 52px;
-  padding: 7px 2px 5px;
+  min-height: 44px;
+  padding: 5px 2px 4px;
   background-color: transparent;
   border: none;
   border-left: 3px solid transparent;
@@ -643,7 +672,7 @@ button.se-rail-brand:active:not(:disabled) {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   cursor: pointer;
   overflow: hidden;
   transition: background-color var(--transition), color var(--transition), border-color var(--transition), box-shadow var(--transition);
@@ -665,6 +694,11 @@ button.se-rail-brand:active:not(:disabled) {
   border-left-color: var(--ctrl-border-hover);
   box-shadow: inset 0 0 0 1px var(--ctrl-border-hover);
 }
+.se-rail-item:focus-visible:not(:disabled) {
+  background-color: var(--surface);
+  color: var(--text);
+  border-left-color: var(--primary);
+}
 .se-rail-item:active:not(:disabled) { transform: none; }
 .se-rail-item.active {
   color: var(--primary-bright);
@@ -677,23 +711,23 @@ button.se-rail-brand:active:not(:disabled) {
 .se-rail-foot {
   flex: none;
   border-top: 1px solid var(--border);
-  padding: 6px 0;
+  padding: 4px 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 2px;
 }
-.se-rail-foot .se-rail-item { min-height: 44px; }
+.se-rail-foot .se-rail-item { min-height: 40px; }
 .se-rail-version { font-size: 9px; color: var(--text-faint); user-select: none; }
 
 /* 主内容三列：素材 | 参数 | 结果 */
-.se-body { flex: 1; min-height: 0; display: flex; flex-direction: row; overflow: hidden; background: var(--bg); }
+.se-body { flex: 1; min-height: 0; display: flex; flex-direction: row; overflow: visible; background: var(--bg); }
 .se-col-files {
   background: var(--surface);
   display: flex;
   flex-direction: column;
   min-height: 0;
-  overflow: hidden;
+  overflow: visible;
 }
 .se-col-tool {
   flex: 1 1 auto;
@@ -701,7 +735,7 @@ button.se-rail-brand:active:not(:disabled) {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
   background: var(--bg);
 }
 .se-tab-surface { display: contents; }
@@ -731,7 +765,7 @@ button.se-rail-brand:active:not(:disabled) {
   display: flex;
   flex-direction: column;
   container-type: inline-size;
-  overflow: hidden;
+  overflow: visible;
   min-height: 0;
 }
 .se-params-scroll {
@@ -763,7 +797,7 @@ button.se-rail-brand:active:not(:disabled) {
   background: transparent;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
   min-height: 0;
 }
 .se-result-head {
@@ -897,7 +931,7 @@ button.se-result-view-tab:hover:not(:disabled) {
   text-align: left;
 }
 .se-group-head-toggle:hover { background: var(--surface-3); }
-.se-group-head-toggle:focus-visible { outline: 1px solid var(--primary); outline-offset: -1px; }
+.se-group-head-toggle:focus-visible { color: var(--primary-bright); background: var(--primary-softer); outline: none; }
 .se-group-head-actions { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding-right: 8px; }
 .se-group-title {
   font-size: 12px;
@@ -1449,6 +1483,20 @@ button.se-result-view-tab:hover:not(:disabled) {
   font-weight: 700;
 }
 .se-dit-destination .se-icon-btn { min-width: var(--ctrl-h); min-height: var(--ctrl-h); padding: 0; }
+.se-dit-destination .se-dit-destination-remove {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--transition), color var(--transition), background var(--transition), border-color var(--transition);
+}
+.se-dit-destination:hover .se-dit-destination-remove,
+.se-dit-destination:focus-within .se-dit-destination-remove,
+.se-dit-destination .se-dit-destination-remove:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (pointer: coarse) {
+  .se-dit-destination .se-dit-destination-remove { opacity: 1; pointer-events: auto; }
+}
 
 .se-workflow-node-issue {
   display: flex;
@@ -1521,7 +1569,27 @@ button.se-result-view-tab:hover:not(:disabled) {
   border-radius: 0;
 }
 .se-workflow-graph-viewport .react-flow__controls-button:hover { color: var(--text); background: var(--surface-4); }
+.se-workflow-graph-viewport .react-flow__controls-button:focus-visible { color: var(--primary-bright); background: var(--primary-softer); outline: none; }
 .se-workflow-graph-viewport .react-flow__controls-button svg { fill: currentColor; }
+.se-workflow-canvas-tools {
+  display: flex;
+  align-items: center;
+  background: var(--surface-3);
+  border: 1px solid var(--border-strong);
+  border-radius: 0;
+}
+.se-workflow-canvas-tools .react-flow__controls-button {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-bottom: 0;
+  border-right: 1px solid var(--border);
+}
+.se-workflow-canvas-tools .react-flow__controls-button:last-child { border-right: 0; }
+.se-workflow-canvas-tools .react-flow__controls-button:disabled { opacity: 0.42; background: var(--surface-3); }
+.se-workflow-canvas-tools .react-flow__controls-button svg { fill: none; }
 .se-workflow-help-dialog {
   width: min(390px, calc(100vw - 32px));
   padding: 0;
@@ -1687,8 +1755,21 @@ button.se-result-view-tab:hover:not(:disabled) {
   background: transparent;
   border: 0;
   cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--transition), color var(--transition), background var(--transition);
+}
+.se-workflow-flow-node:hover .se-workflow-node-header .se-icon-btn,
+.se-workflow-flow-node:focus-within .se-workflow-node-header .se-icon-btn,
+.se-workflow-flow-node.selected .se-workflow-node-header .se-icon-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (pointer: coarse) {
+  .se-workflow-node-header .se-icon-btn { opacity: 1; pointer-events: auto; }
 }
 .se-workflow-node-header .se-icon-btn:hover:not(:disabled) { color: var(--error); background: var(--error-soft); }
+.se-workflow-node-header .se-icon-btn:focus-visible:not(:disabled) { color: var(--error); background: var(--error-soft); }
 .se-workflow-graph-viewport,
 .se-workflow-graph-viewport * { scrollbar-width: none; }
 .se-workflow-graph-viewport::-webkit-scrollbar,
@@ -1968,11 +2049,15 @@ button.se-result-view-tab:hover:not(:disabled) {
   background: var(--surface-2);
   color: var(--text-faint);
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--transition), color var(--transition), box-shadow var(--transition);
 }
-.se-filelist li:hover .se-filelist-remove { background: var(--surface-3); }
-.se-filelist li:hover .se-filelist-remove { opacity: 1; }
-.se-filelist-remove:focus-visible { opacity: 1; }
+.se-filelist li:hover .se-filelist-remove { background: var(--surface-3); opacity: 1; pointer-events: auto; }
+.se-filelist li:focus-within .se-filelist-remove,
+.se-filelist-remove:focus-visible { opacity: 1; pointer-events: auto; color: var(--text); background: var(--surface-3); }
+@media (pointer: coarse) {
+  .se-filelist-remove.se-icon-btn { opacity: 1; pointer-events: auto; }
+}
 .se-filelist-remove:hover:not(:disabled) { color: var(--error); background: var(--surface-4); border: none; box-shadow: inset 0 0 0 1px var(--ctrl-border-hover); }
 .se-filelist.is-readonly li { cursor: default; }
 .se-filelist.is-readonly li:hover { background: transparent; color: var(--text-dim); box-shadow: none; }
@@ -2437,8 +2522,10 @@ html.se-modal-layer-pending .se-dialog-backdrop {
 }
 .se-update-repository:hover strong { color: var(--text); }
 .se-update-repository:focus-visible {
-  outline: 1px solid var(--primary);
-  outline-offset: -2px;
+  color: var(--primary-bright);
+  background: var(--surface-2);
+  border-color: var(--primary);
+  outline: none;
 }
 .se-task-error-dialog { width: min(720px, 94vw); }
 .se-task-error-dialog .se-dialog-foot { gap: 12px; }
@@ -2597,8 +2684,8 @@ html.se-modal-layer-pending .se-dialog-backdrop {
 }
 .se-media-picker-sort:focus-visible {
   color: var(--text);
+  background: var(--surface-3);
   border-color: var(--primary);
-  box-shadow: inset 0 0 0 1px var(--primary-soft);
   outline: none;
 }
 .se-media-picker-sort > span:first-child {
@@ -2744,7 +2831,7 @@ html.se-modal-layer-pending .se-dialog-backdrop {
 .se-preset-dialog--compact .se-preset-name .se-drop-input { flex: 1 1 auto; width: auto; }
 .se-preset-dialog--compact .se-field-grid { grid-template-columns: 128px minmax(0, 1fr); }
 /* 弹窗内容整体不滚动，高度由内部各栏自行分配 */
-.se-preset-dialog .se-dialog-body { overflow: hidden; flex: 1 1 auto; }
+.se-preset-dialog .se-dialog-body { overflow: visible; flex: 1 1 auto; }
 .se-preset-dialog--compact .se-dialog-body { padding-right: 0; }
 
 /* 管理弹窗：最左侧预设列表 + 列表下方操作按钮 + 右侧编辑区 */
@@ -2823,9 +2910,9 @@ html.se-modal-layer-pending .se-dialog-backdrop {
   background: var(--primary-soft);
 }
 .se-preset-list-item:active { cursor: grabbing; }
-.se-preset-list-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.se-preset-list-actions > button { width: 100%; min-width: 0; }
-.se-preset-list-actions > .se-btn-new { grid-column: 1 / -1; font-weight: 600; }
+.se-preset-list-actions { display: flex; align-items: stretch; gap: 6px; }
+.se-preset-list-actions > .se-btn-new { flex: 1 1 auto; min-width: 0; font-weight: 600; }
+.se-preset-list-actions > .se-preset-more-btn { flex: 0 0 var(--ctrl-h); width: var(--ctrl-h); padding: 0; }
 .se-preset-edit {
   flex: 0 1 var(--se-preset-editor-width, 760px);
   width: var(--se-preset-editor-width, 760px);
@@ -2978,6 +3065,7 @@ html.se-modal-layer-pending .se-dialog-backdrop {
   transition: color var(--transition), border-color var(--transition), background var(--transition), box-shadow var(--transition);
 }
 .se-preset-tab:hover:not(.active) { color: var(--text); box-shadow: inset 0 0 0 1px var(--ctrl-border-hover); }
+.se-preset-tab:focus-visible { color: var(--text); background: var(--surface-2); border-bottom-color: var(--primary); }
 .se-preset-tab.active {
   color: var(--text);
   border-bottom-color: var(--primary);
@@ -3051,6 +3139,31 @@ html.se-modal-layer-pending .se-dialog-backdrop {
   border-color: var(--primary-line);
   background: var(--primary-softer);
   color: var(--primary-bright);
+}
+.MuiMenuItem-root.se-combo-menu-item-has-desc {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  max-width: min(360px, calc(100vw - 32px));
+  padding-top: 6px;
+  padding-bottom: 6px;
+  white-space: normal;
+}
+.MuiMenuItem-root.Mui-disabled {
+  opacity: 0.72;
+}
+.MuiMenuItem-root.Mui-disabled .se-combo-option-label {
+  color: var(--text-muted);
+}
+.se-combo-option-desc {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  white-space: normal;
+  word-break: break-word;
+}
+.MuiMenuItem-root.Mui-disabled .se-combo-option-desc {
+  color: var(--error);
 }
 
 /* 常用选项 + 自定义数值 并排 */
@@ -3233,7 +3346,7 @@ html.se-modal-layer-pending .se-dialog-backdrop {
   height: 10px;
   background: var(--primary-bright);
   border: 1px solid #fff;
-  border-radius: 2px;
+  border-radius: var(--radius);
   transform: translate(-50%, -50%);
   pointer-events: none;
 }
@@ -3257,6 +3370,22 @@ html.se-modal-layer-pending .se-dialog-backdrop {
 }
 .se-player-controls:hover { border-color: var(--ctrl-border-hover); }
 .se-player-controls .se-icon-btn { min-width: 30px; min-height: 26px; }
+.se-player-controls .se-player-play-btn {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--text-muted);
+}
+.se-player-controls .se-player-play-btn:not(:disabled) {
+  background: var(--primary-soft);
+  border-color: var(--primary-line);
+  color: var(--primary-bright);
+}
+.se-player-controls .se-player-play-btn:hover:not(:disabled),
+.se-player-controls .se-player-play-btn:focus-visible:not(:disabled) {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-on);
+}
 .se-timeline {
   position: relative;
   flex: 1;
@@ -3420,7 +3549,7 @@ html.se-modal-layer-pending .se-dialog-backdrop {
 }
 .se-preset-col .se-field-row-motion > .se-animated-list-item-inner > .se-animated-list-item-content { grid-template-columns: 128px minmax(0, 1fr); }
 
-.se-auto-height { min-width: 0; overflow: hidden; }
+.se-auto-height { min-width: 0; overflow: visible; }
 .se-auto-height-inner { min-width: 0; }
 .se-animated-list { position: relative; min-width: 0; }
 .se-animated-list-item {
