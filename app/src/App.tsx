@@ -27,7 +27,7 @@ import {
   updateAgentTask,
   type AgentTaskSnapshot,
 } from "./lib/agentApi";
-import { waitForAgentTaskHandler } from "./lib/agentTaskBridge";
+import { currentAgentTask, waitForAgentTaskHandler } from "./lib/agentTaskBridge";
 import appIcon from "./assets/icon.svg";
 import { useModalLayerRegistration } from "./lib/modalLayer";
 import { VideoPlayerVisibilityProvider } from "./components/VideoPlayer";
@@ -474,6 +474,7 @@ function AppShell() {
   const task = useTaskRunner();
   const taskRef = useRef(task);
   const activeAgentTaskRef = useRef<string | null>(null);
+  const lastAgentSequence = useRef(-1);
   const claimedAgentTasksRef = useRef(new Set<string>());
   const cancelRequestedRef = useRef(new Set<string>());
   const terminalizingAgentTasksRef = useRef(new Set<string>());
@@ -528,11 +529,14 @@ function AppShell() {
   const refreshAgentTaskState = useCallback(async () => {
     try {
       const snapshot = await getAgentSnapshot();
-      const current = snapshot.tasks.find((item) => (
-        item.status === 'requested'
-        || item.status === 'running'
-        || item.status === 'cancel_requested'
-      )) ?? null;
+      const current = currentAgentTask(snapshot, lastAgentSequence.current);
+      if (current === undefined) return;
+      lastAgentSequence.current = snapshot.sequence;
+      for (const ids of [claimedAgentTasksRef.current, cancelRequestedRef.current]) {
+        for (const id of ids) {
+          if (id !== current?.id && id !== activeAgentTaskRef.current) ids.delete(id);
+        }
+      }
       setAgentTaskState(current);
     } catch (error) {
       // 浏览器预览模式或服务尚未完成初始化时不影响普通 GUI 使用。
@@ -562,8 +566,11 @@ function AppShell() {
       if (!disposed) void refreshAgentTaskState();
     }).then((cleanup) => {
       if (disposed) cleanup();
-      else unlisten = cleanup;
-    });
+      else {
+        unlisten = cleanup;
+        void refreshAgentTaskState();
+      }
+    }).catch(error => console.error('Agent 事件订阅失败', error));
     return () => {
       disposed = true;
       unlisten?.();
@@ -643,14 +650,14 @@ function AppShell() {
           progressTimerRef.current = null;
         }
         await progressWriteQueueRef.current;
-        if (outcome.status === 'completed') {
+        if (outcome.status === 'completed' && !cancelRequestedRef.current.has(current.id)) {
           await updateAgentTask(current.id, {
             status: 'completed',
             progress: 100,
             detail: outcome.value.detail,
             outputPaths: outcome.value.outputPaths,
           });
-        } else if (outcome.status === 'canceled' || cancelRequestedRef.current.has(current.id)) {
+        } else if (outcome.status !== 'failed' || cancelRequestedRef.current.has(current.id)) {
           await updateAgentTask(current.id, {
             status: 'canceled',
             progress: taskRef.current.progress,

@@ -538,3 +538,19 @@ export async function executeWorkflowGraphDAG(graph: WorkflowGraph, initialPaths
   }
   return { outputs, executed, errors };
 }
+
+// Limit active ffprobe requests per probe node, preserving the original list indices.
+export async function probeWorkflowAssets(
+  assets: WorkflowAsset[],
+  isCancelled: () => boolean,
+  probe: (asset: WorkflowAsset, index: number) => Promise<void>,
+) {
+  let next = 0;
+  async function worker() {
+    while (next < assets.length && !isCancelled()) {
+      const index = next++;
+      await probe(assets[index], index);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, assets.length) }, worker));
+}

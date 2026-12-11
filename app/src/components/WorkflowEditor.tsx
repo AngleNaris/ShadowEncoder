@@ -364,10 +364,11 @@ function WorkflowGraphCanvas({ graph, issue, onChange, disabled, presets, remova
   useEffect(() => {
     if (!focusNodeId) return;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       void flow.fitView({ nodes: [{ id: focusNodeId }], duration: reduced ? 0 : 320, padding: 0.45, maxZoom: 1.05 });
       onFocusHandled();
     });
+    return () => cancelAnimationFrame(frame);
   }, [flow, focusNodeId, onFocusHandled]);
 
   const connect = useCallback((connection: Connection) => {

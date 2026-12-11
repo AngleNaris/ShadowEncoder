@@ -29,6 +29,8 @@ import { isAudioVisualPath, isVideoPath, partitionMediaPaths } from '../lib/medi
 import { useModalLayerRegistration } from '../lib/modalLayer';
 import {
   registerAgentTaskHandler,
+  requireTranscodeOutput,
+  trackSubscriptions,
   type AgentTaskExecutionResult,
   type TaskRunOutcome,
 } from '../lib/agentTaskBridge';
@@ -1625,12 +1627,10 @@ function useTaskRunnerState() {
   const taskId = useRef(0);
   const startedAt = useRef(0);
   const cancelledRef = useRef(false);
+  const pendingStop = useRef<Promise<boolean> | null>(null);
 
   useEffect(() => {
-    let disposed = false;
-    let un1: (() => void) | null = null;
-    let un2: (() => void) | null = null;
-    Promise.all([
+    return trackSubscriptions([
       subscribeProgress((p) => {
         if (!runningRef.current) return;
         setProgress(p.percent);
@@ -1649,20 +1649,7 @@ function useTaskRunnerState() {
         if (!runningRef.current) return;
         setLogs((prev) => [...prev.slice(-400), line]);
       }),
-    ]).then(([a, b]) => {
-      if (disposed) {
-        a();
-        b();
-        return;
-      }
-      un1 = a;
-      un2 = b;
-    });
-    return () => {
-      disposed = true;
-      un1?.();
-      un2?.();
-    };
+    ]);
   }, []);
 
   const start = useCallback(async <T,>(fn: () => Promise<T>): Promise<TaskRunOutcome<T>> => {
@@ -1687,6 +1674,7 @@ function useTaskRunnerState() {
     setOutputPaths([]);
     try {
       const value = await fn();
+      if (pendingStop.current) await pendingStop.current.catch(() => {});
       if (taskId.current === id) {
         if (cancelledRef.current) {
           setDetail('任务已取消');
@@ -1701,6 +1689,7 @@ function useTaskRunnerState() {
       }
       return { status: 'canceled' };
     } catch (e: any) {
+      if (pendingStop.current) await pendingStop.current.catch(() => {});
       if (taskId.current === id) {
         if (cancelledRef.current) {
           setDetail('任务已取消');
@@ -1718,6 +1707,7 @@ function useTaskRunnerState() {
       return { status: 'failed', error: String(e?.message || e) };
     } finally {
       if (taskId.current === id) {
+        pendingStop.current = null;
         setEta((current) => cancelledRef.current ? '—' : current);
         runningRef.current = false;
         setRunning(false);
@@ -1734,8 +1724,9 @@ function useTaskRunnerState() {
     cancelledRef.current = true;
     setDetail('正在取消...');
     try {
-      const cancelled = await cancelFfmpeg();
-      if (!cancelled) setDetail('正在等待当前步骤结束...');
+      pendingStop.current = cancelFfmpeg();
+      const cancelled = await pendingStop.current;
+      if (!cancelled && runningRef.current) setDetail('正在等待当前步骤结束...');
     } catch (e: any) {
       cancelledRef.current = false;
       const message = `取消失败: ${String(e?.message || e)}`;
@@ -2197,7 +2188,7 @@ export function EncodeTab() {
         t.appendLog,
       );
       resolvedFileCount = files.length;
-      if (files.length === 0) return;
+      if (t.isCancelled() || files.length === 0) return;
       const result = await transcode({
         paths: files,
         videoCodec: form.videoCodec,
@@ -2238,6 +2229,7 @@ export function EncodeTab() {
       t.setOutputPaths(result.outputPaths);
       t.setPass(result.completed);
       t.setFail(result.failed);
+      requireTranscodeOutput(result);
     } catch (e) {
       t.setFail(resolvedFileCount);
       throw e;
@@ -2260,7 +2252,8 @@ export function EncodeTab() {
       outputKind === 'audio' ? isAudioVisualPath : isVideoPath,
       t.appendLog,
     );
-    if (files.length === 0) return { outputPaths: [], detail: '没有需要转码的受支持媒体文件' };
+    if (!files.length) throw new Error('没有需要转码的受支持媒体文件');
+    if (t.isCancelled()) throw new Error('任务已取消');
     const result = await transcode({
       paths: files,
       videoCodec: agentForm.videoCodec,
@@ -2303,6 +2296,7 @@ export function EncodeTab() {
     t.setOutputPaths(result.outputPaths);
     t.setPass(result.completed);
     t.setFail(result.failed);
+    requireTranscodeOutput(result);
     return {
       outputPaths: result.outputPaths,
       detail: `转码完成 ${result.completed} 个文件${result.failed > 0 ? `，失败 ${result.failed} 个` : ''}`,
@@ -2397,7 +2391,7 @@ export function MixTab() {
   const runPaths = (targets: string[]) => t.start(async () => {
     try {
       const files = await resolveTaskMediaFiles(fl.resolveLeafPaths, targets, isAudioVisualPath, t.appendLog);
-      if (files.length === 0) return;
+      if (t.isCancelled() || files.length === 0) return;
       const outputs = await mixAudio(files, lnI, lnTp, lnLra, cpTh, cpGain, lnOn, tpOn, toOutputSettings(output, presetName));
       t.setOutputPaths(outputs);
       t.setPass(files.length);
@@ -2424,6 +2418,7 @@ export function MixTab() {
       t.appendLog,
     );
     if (files.length === 0) return { outputPaths: [], detail: '没有需要混音的受支持音视频文件' };
+    if (t.isCancelled()) throw new Error('任务已取消');
     const outputs = await mixAudio(
       files,
       params.lnI ?? -24,
@@ -2524,7 +2519,7 @@ export function CheckTab() {
 
   const runPaths = (targets: string[]) => t.start(async () => {
     const files = await resolveTaskMediaFiles(fl.resolveLeafPaths, targets, isVideoPath, t.appendLog);
-    if (files.length === 0) return;
+    if (t.isCancelled() || files.length === 0) return;
     const expW = refEnc?.params?.scaleW || 0;
     const expH = refEnc?.params?.scaleH || 0;
     const expFps = refEnc?.params?.fps || 0;
@@ -2555,6 +2550,7 @@ export function CheckTab() {
       t.appendLog,
     );
     if (files.length === 0) return { outputPaths: [], detail: '没有需要检测的受支持视频文件' };
+    if (t.isCancelled()) throw new Error('任务已取消');
     const summary = await checkVideos(
       files,
       params.fpsTol ?? 0.5,
@@ -2637,7 +2633,7 @@ export function AlphaTab() {
   const runBatch = (targets: string[]) => {
     t.start(async () => {
       const files = await resolveTaskMediaFiles(fl.resolveLeafPaths, targets, isVideoPath, t.appendLog);
-      if (files.length === 0) return;
+      if (t.isCancelled() || files.length === 0) return;
       let ok = 0;
       let bad = 0;
       const outputs: string[] = [];
@@ -2807,6 +2803,7 @@ function useAgentMediaExport(kind: AgentExport | null) {
         if (t.isCancelled()) break;
         try {
           const info = await getVideoInfo(file);
+          if (t.isCancelled()) break;
           if (start >= info.duration || (kind !== 'screenshot' && !full && end > info.duration + 0.001) ||
               (crop && (crop.x + crop.w > info.width || crop.y + crop.h > info.height))) throw new Error('时间或裁剪区域超出素材范围');
           let path: string;
@@ -2961,7 +2958,7 @@ export function ScreenshotTab() {
   const runBatch = (targets: string[]) => {
     t.start(async () => {
       const files = await resolveTaskMediaFiles(fl.resolveLeafPaths, targets, isVideoPath, t.appendLog);
-      if (files.length === 0) return;
+      if (t.isCancelled() || files.length === 0) return;
       let ok = 0;
       let bad = 0;
       const outputs: string[] = [];
@@ -2976,6 +2973,7 @@ export function ScreenshotTab() {
         t.setProgress(Math.round((i / files.length) * 100));
         try {
           const targetCrop = await cropForTarget(file, crop, cropDimensions);
+          if (t.isCancelled()) break;
           const outputPath = await screenshotFrame(file, ts, w, h, imageFormat, quality, pngCompression, targetCrop, toOutputSettings(output, presetName));
           ok++;
           t.setPass(ok);
@@ -3412,7 +3410,7 @@ export function ExportTab({ format }: { format: 'gif' | 'webp' | 'sequence' | 'c
     const segAbr = clipParams.audioBitrate ?? 0;
     t.start(async () => {
       const files = await resolveTaskMediaFiles(fl.resolveLeafPaths, targets, isVideoPath, t.appendLog);
-      if (files.length === 0) return;
+      if (t.isCancelled() || files.length === 0) return;
       let ok = 0;
       let bad = 0;
       const outputs: string[] = [];
@@ -3437,6 +3435,7 @@ export function ExportTab({ format }: { format: 'gif' | 'webp' | 'sequence' | 'c
           }
           const outputSettings = toOutputSettings(output, presetName);
           const targetCrop = await cropForTarget(file, crop, cropDimensions);
+          if (t.isCancelled()) break;
           const outputPath = format === 'gif'
             ? await exportGif(file, exportStart, exportDuration, fps, w, h, gifCompression, targetCrop, outputSettings)
             : format === 'webp'

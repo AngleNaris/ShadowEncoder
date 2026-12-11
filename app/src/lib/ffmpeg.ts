@@ -201,10 +201,7 @@ export function getVideoInfo(path: string): Promise<VideoInfo> {
   if (cached) return cached;
   const pending = invoke<any>('get_video_info', { path })
     .then(parseVideoInfo)
-    .catch((error) => {
-      videoInfoCache.delete(key);
-      throw error;
-    });
+    .finally(() => videoInfoCache.delete(key));
   videoInfoCache.set(key, pending);
   return pending;
 }
@@ -317,9 +314,9 @@ export function openOutputDirectory(path: string): Promise<void> {
 }
 
 /** 读取媒体文件原始字节（用于 Blob URL 预览） */
-export function readMediaFile(path: string): Promise<Uint8Array> {
-  return invoke<number[] | Uint8Array>('read_media_file', { path })
-    .then((bytes) => (bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes)));
+export async function readMediaFile(path: string): Promise<Uint8Array<ArrayBuffer>> {
+  const bytes = await invoke<ArrayBuffer | number[]>('read_media_file', { path });
+  return new Uint8Array(bytes);
 }
 
 /** 根据扩展名推断 MIME，用于 Blob 预览 */
@@ -356,10 +353,7 @@ export function mediaPreviewUrl(path: string): string {
 export async function mediaBlobUrl(path: string): Promise<string> {
   if (!path) return '';
   const bytes = await readMediaFile(path);
-  // 复制到独立 ArrayBuffer，避免 SharedArrayBuffer 类型不兼容 BlobPart
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const blob = new Blob([copy.buffer], { type: mimeFor(path) });
+  const blob = new Blob([bytes], { type: mimeFor(path) });
   return URL.createObjectURL(blob);
 }
 

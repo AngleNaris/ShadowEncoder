@@ -47,6 +47,7 @@ import {
 } from '../lib/workflow';
 import {
   executeWorkflowGraphDAG,
+  probeWorkflowAssets,
   WORKFLOW_GRAPH_START_ID,
   workflowDefinitionNodeCounts,
   workflowGraphIssues,
@@ -891,6 +892,7 @@ async function runWorkflowAction(
   const preset = findPreset(presets[node.kind], node.presetId, label);
   if ((preset.revision ?? 1) !== node.presetRevision) throw new Error(`${label}预设“${preset.name}”已更新，请先同步流程中的预设版本`);
   const assets = await resolveWorkflowAssets(sourceAssets, environment);
+  if (task.isCancelled()) throw new Error('任务已取消');
   if (node.kind !== 'transcode' && assets.some(asset => asset.preprocessing)) throw new Error('自定义预处理尚未编码，请先连接视频编码节点');
   environment.startedActions += 1;
   const actionIndex = environment.startedActions;
@@ -1004,7 +1006,7 @@ async function runWorkflowProbe(node: WorkflowGraphProbeNode, sourceAssets: Work
   const assets = await resolveWorkflowAssets(sourceAssets, environment);
   const values = new Map<string, number>();
   const errors = new Map<string, string>();
-  await Promise.all(assets.map(async (asset, index) => {
+  await probeWorkflowAssets(assets, environment.task.isCancelled, async (asset, index) => {
     if (node.metric === 'list_index' || node.metric === 'reverse_index') {
       values.set(asset.id, node.metric === 'reverse_index' ? assets.length - index : asset.index + 1 || index + 1);
       return;
@@ -1015,7 +1017,7 @@ async function runWorkflowProbe(node: WorkflowGraphProbeNode, sourceAssets: Work
     } catch (error: any) {
       errors.set(asset.id, String(error?.message || error));
     }
-  }));
+  });
   return { media: { type: 'media', assets }, value: { type: 'number', values }, error: { type: 'error', values: errors } };
 }
 
@@ -1057,6 +1059,7 @@ async function runWorkflowOutput(node: WorkflowGraphOutputNode, state: WorkflowE
   } else if (node.output.mode === 'restore') {
     outputAssets = [];
     for (const asset of assets) {
+      if (environment.task.isCancelled()) break;
       const directory = asset.sourcePath.replace(/[\\/][^\\/]+$/, '');
       if (!directory || directory === asset.sourcePath) {
         errors.set(asset.id, '无法确定原素材目录');

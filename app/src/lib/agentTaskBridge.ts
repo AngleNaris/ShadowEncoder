@@ -1,4 +1,35 @@
-import type { AgentTaskSnapshot } from './agentApi';
+import type { AgentSnapshot, AgentTaskSnapshot } from './agentApi';
+import type { TranscodeBatchResult } from './ffmpeg';
+
+export function requireTranscodeOutput(result: TranscodeBatchResult) {
+  if (result.canceled) throw new Error('任务已取消');
+  if (!result.completed) {
+    const reason = result.items.find(item => item.error)?.error;
+    throw new Error(reason || '转码未产生输出文件');
+  }
+}
+
+export function currentAgentTask(snapshot: Pick<AgentSnapshot, 'sequence' | 'tasks'>, lastSequence: number) {
+  if (snapshot.sequence < lastSequence) return undefined;
+  return snapshot.tasks.find(item =>
+    item.status === 'requested' || item.status === 'running' || item.status === 'cancel_requested'
+  ) ?? null;
+}
+
+export function trackSubscriptions(subscriptions: Promise<() => void>[]) {
+  let disposed = false;
+  const cleanups: (() => void)[] = [];
+  for (const subscription of subscriptions) {
+    void subscription.then(cleanup => {
+      if (disposed) cleanup();
+      else cleanups.push(cleanup);
+    }).catch(error => console.error('任务事件订阅失败', error));
+  }
+  return () => {
+    disposed = true;
+    for (const cleanup of cleanups) cleanup();
+  };
+}
 
 export type TaskRunOutcome<T> =
   | { status: 'completed'; value: T }

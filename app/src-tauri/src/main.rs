@@ -25,24 +25,44 @@ use tauri::{Emitter, Manager};
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-fn resolve_media_program(program: &str) -> PathBuf {
-    #[cfg(target_os = "windows")]
-    if matches!(program, "ffmpeg" | "ffprobe") {
-        let variable = if program == "ffmpeg" { "SHADOW_RUNTIME_FFMPEG" } else { "SHADOW_RUNTIME_FFPROBE" };
-        if let Some(path) = std::env::var_os(variable).map(PathBuf::from) {
-            if path.is_absolute() && path.is_file() {
-                return path;
-            }
-        }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                let bundled = dir.join(format!("{program}.exe"));
-                if bundled.is_file() {
-                    return bundled;
-                }
-            }
+#[cfg(windows)]
+fn find_windows_media_tool(name: &str, variable: &str) -> PathBuf {
+    let filename = format!("{name}.exe");
+    let mut candidates = Vec::new();
+    if let Some(path) = std::env::var_os(variable) {
+        candidates.push(PathBuf::from(path));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        candidates.push(exe.with_file_name(&filename));
+    }
+    if cfg!(debug_assertions) {
+        let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ffmpeg/win").join(&filename);
+        if let Ok(path) = dev.canonicalize() {
+            candidates.push(path);
         }
     }
+    if let Some(path) = std::env::var_os("PATH") {
+        candidates.extend(std::env::split_paths(&path).map(|dir| dir.join(&filename)));
+    }
+    // Empty paths fail at spawn instead of handing the old first PATH hit back to Windows.
+    candidates.into_iter().find(|path| {
+        path.is_absolute() && media_tool_major(path, name).is_some_and(|major| major >= 8)
+    }).unwrap_or_default()
+}
+
+fn resolve_media_program(program: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        static FFMPEG: OnceLock<PathBuf> = OnceLock::new();
+        static FFPROBE: OnceLock<PathBuf> = OnceLock::new();
+        let (cache, variable) = match program {
+            "ffmpeg" => (&FFMPEG, "SHADOW_RUNTIME_FFMPEG"),
+            "ffprobe" => (&FFPROBE, "SHADOW_RUNTIME_FFPROBE"),
+            _ => return program.into(),
+        };
+        cache.get_or_init(|| find_windows_media_tool(program, variable)).clone()
+    }
+    #[cfg(not(windows))]
     PathBuf::from(program)
 }
 
@@ -350,19 +370,57 @@ fn resolve_output_path(
         .join(default_name),
         mode => return Err(format!("未知的输出位置模式: {mode}")),
     };
-    let output = if options.is_some_and(|value| value.unique_name) {
-        unique_output_path(output)?
-    } else {
-        output
-    };
-    if output_paths_equal(input_path, &output) {
+    let unique = options.is_some_and(|value| value.unique_name);
+    if !unique && output_paths_equal(input_path, &output) {
         return Err("输出文件不能覆盖原文件".into());
     }
     if let Some(parent) = output.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("无法创建输出目录 {}: {error}", parent.display()))?;
     }
-    Ok(output)
+    if unique { unique_output_path(output) } else { Ok(output) }
+}
+
+// Reserve the name for concurrent branches and claim the file exclusively before using -y.
+// A failed encoder may only remove the empty/partial file created by this invocation.
+struct MediaOutput {
+    path: String,
+    committed: bool,
+    _reservation: OutputPathReservation,
+}
+
+impl MediaOutput {
+    fn claim(path: PathBuf, options: Option<&OutputOptions>) -> Result<Self, String> {
+        let path = if options.is_some_and(|o| o.unique_name) {
+            path
+        } else {
+            unique_output_path(path)?
+        };
+        let reservation = OutputPathReservation::for_unique_output(&path, true);
+        std::fs::File::create_new(&path)
+            .map_err(|e| format!("无法创建输出文件 {}: {e}", path.display()))?;
+        Ok(Self {
+            path: path.to_string_lossy().into_owned(),
+            committed: false,
+            _reservation: reservation,
+        })
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        if !std::fs::metadata(&self.path).is_ok_and(|m| m.len() > 0) {
+            return Err(format!("未生成有效输出文件: {}", self.path));
+        }
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for MediaOutput {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// 解析 ffmpeg 的 `time=HH:MM:SS.ss` 为秒
@@ -526,7 +584,8 @@ type ActiveFfmpegTasks = HashMap<usize, ActiveFfmpeg>;
 static ACTIVE_FFMPEG: OnceLock<Mutex<HashMap<String, ActiveFfmpegTasks>>> = OnceLock::new();
 static GIF_CANCEL_FLAGS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
 static DIT_CANCEL_FLAGS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
-static TRANSCODE_CANCEL_FLAGS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+type MediaBatches = HashMap<String, (usize, Arc<AtomicBool>)>;
+static MEDIA_BATCHES: OnceLock<Mutex<MediaBatches>> = OnceLock::new();
 static DIT_TEMP_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 static FFMPEG_TASK_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 
@@ -573,8 +632,56 @@ fn dit_cancel_flags() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
     DIT_CANCEL_FLAGS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn transcode_cancel_flags() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
-    TRANSCODE_CANCEL_FLAGS.get_or_init(|| Mutex::new(HashMap::new()))
+fn media_batches() -> &'static Mutex<MediaBatches> {
+    MEDIA_BATCHES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+// Parallel DAG branches share a stop signal until the last command leaves the window.
+struct MediaBatch {
+    key: String,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl MediaBatch {
+    fn start(key: &str) -> Result<Self, String> {
+        let mut batches = media_batches().lock().map_err(|e| e.to_string())?;
+        let (users, signal) = batches.entry(key.to_owned()).or_default();
+        if signal.load(Ordering::Relaxed) {
+            return Err("任务已取消".into());
+        }
+        *users += 1;
+        Ok(Self { key: key.to_owned(), cancelled: signal.clone() })
+    }
+
+    fn cancel(key: &str) -> Result<bool, String> {
+        let batches = media_batches().lock().map_err(|e| e.to_string())?;
+        if let Some((_, signal)) = batches.get(key) {
+            signal.store(true, Ordering::Relaxed);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn check(key: &str) -> Result<(), String> {
+        let batches = media_batches().lock().map_err(|e| e.to_string())?;
+        if batches.get(key).is_some_and(|(_, signal)| signal.load(Ordering::Relaxed)) {
+            return Err("任务已取消".into());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for MediaBatch {
+    fn drop(&mut self) {
+        if let Ok(mut batches) = media_batches().lock() {
+            if let Some((users, _)) = batches.get_mut(&self.key) {
+                *users -= 1;
+                if *users == 0 {
+                    batches.remove(&self.key);
+                }
+            }
+        }
+    }
 }
 
 fn summarize_ffmpeg_stderr(lines: &VecDeque<String>) -> String {
@@ -626,14 +733,30 @@ fn run_with_progress_source(
     source_path: Option<&str>,
     context: ProgressContext,
 ) -> Result<(), String> {
+    run_media(args, duration, window, stage, source_path, context, |_| {})
+}
+
+fn run_media(
+    args: &[String],
+    duration: f32,
+    window: &tauri::Window,
+    stage: &str,
+    source_path: Option<&str>,
+    context: ProgressContext,
+    mut observe: impl FnMut(&str),
+) -> Result<(), String> {
     let key = window.label().to_string();
     let task_id = next_ffmpeg_task_id();
     let active = Arc::new(Mutex::new(None));
+    let mut cmd = media_command("ffmpeg");
     let mut active_child = active.lock().map_err(|error| error.to_string())?;
     register_active_ffmpeg(&key, task_id, active.clone())?;
+    if let Err(error) = MediaBatch::check(&key) {
+        remove_active_ffmpeg(&key, task_id)?;
+        return Err(error);
+    }
 
-    let mut cmd = media_command("ffmpeg");
-    cmd.args(["-progress", "pipe:2", "-nostats"])
+    cmd.args(["-nostdin", "-progress", "pipe:2", "-nostats"])
         .args(args)
         .stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
@@ -657,6 +780,10 @@ fn run_with_progress_source(
     for bytes in BufReader::new(stderr).split(b'\n').map_while(Result::ok) {
         let line = String::from_utf8_lossy(&bytes);
         let trimmed = line.trim();
+        if trimmed.contains("pblack:") {
+            observe(trimmed);
+            continue;
+        }
         if let Some(value) = trimmed.strip_prefix("fps=") {
             latest_fps = value.trim().parse::<f32>().unwrap_or(latest_fps);
             continue;
@@ -740,6 +867,7 @@ fn run_with_progress_source(
         .wait()
         .map_err(|error| error.to_string());
     remove_active_ffmpeg(&key, task_id)?;
+    MediaBatch::check(&key)?;
     let status = status?;
     if status.success() {
         emit_log(window, &format!("[PASS] {} 完成", stage));
@@ -772,6 +900,25 @@ fn run_with_progress(
     )
 }
 
+fn stop_active_ffmpeg(key: &str) -> Result<usize, String> {
+    let active = active_ffmpeg()
+        .lock()
+        .map_err(|error| error.to_string())?
+        .get(key)
+        .map(|tasks| tasks.values().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mut stopped = 0usize;
+    for active in active {
+        let mut child = active.lock().map_err(|error| error.to_string())?;
+        if let Some(process) = child.as_mut() {
+            if process.kill().is_ok() {
+                stopped += 1;
+            }
+        }
+    }
+    Ok(stopped)
+}
+
 #[tauri::command]
 fn cancel_ffmpeg(window: tauri::Window) -> Result<bool, String> {
     let gif_cancelled = if let Some(cancelled) = gif_cancel_flags()
@@ -796,37 +943,10 @@ fn cancel_ffmpeg(window: tauri::Window) -> Result<bool, String> {
     } else {
         false
     };
-    let transcode_cancelled = if let Some(cancelled) = transcode_cancel_flags()
-        .lock()
-        .map_err(|error| error.to_string())?
-        .get(window.label())
-        .cloned()
-    {
-        cancelled.store(true, Ordering::Relaxed);
-        true
-    } else {
-        false
-    };
-    let active = active_ffmpeg()
-        .lock()
-        .map_err(|error| error.to_string())?
-        .get(window.label())
-        .map(|tasks| tasks.values().cloned().collect::<Vec<_>>())
-        .unwrap_or_default();
-    if active.is_empty() {
-        if dit_cancelled {
-            emit_log(&window, "[CANCEL] 正在停止 DIT 备份任务");
-        }
-        return Ok(gif_cancelled || dit_cancelled || transcode_cancelled);
-    }
-    let mut stopped = 0usize;
-    for active in active {
-        let mut child = active.lock().map_err(|error| error.to_string())?;
-        if let Some(process) = child.as_mut() {
-            if process.kill().is_ok() {
-                stopped += 1;
-            }
-        }
+    let media_cancelled = MediaBatch::cancel(window.label())?;
+    let stopped = stop_active_ffmpeg(window.label())?;
+    if dit_cancelled {
+        emit_log(&window, "[CANCEL] 正在停止 DIT 备份任务");
     }
     if stopped > 0 {
         emit_log(
@@ -836,7 +956,7 @@ fn cancel_ffmpeg(window: tauri::Window) -> Result<bool, String> {
     } else if gif_cancelled {
         emit_log(&window, "[CANCEL] 正在停止 Gifski 编码");
     }
-    Ok(stopped > 0 || gif_cancelled || dit_cancelled || transcode_cancelled)
+    Ok(stopped > 0 || gif_cancelled || dit_cancelled || media_cancelled)
 }
 
 async fn run_blocking<F, T>(task: F) -> Result<T, String>
@@ -1091,6 +1211,20 @@ fn collect_dir(
 
 /* ════════════ Alpha 工具命令（精确复刻） ════════════ */
 
+fn stacked_alpha_args(width: i64, half_height: i64) -> Vec<String> {
+    let filter = format!(
+        "[0:v]crop={width}:{half_height}:0:0[rgb];[0:v]crop={width}:{half_height}:0:{half_height},format=gray[alpha];[rgb][alpha]alphamerge[out]"
+    );
+    vec![
+        "-filter_complex".into(), filter,
+        "-map".into(), "[out]".into(),
+        "-map".into(), "0:a?".into(),
+        "-c:v".into(), "prores_ks".into(),
+        "-profile:v".into(), "4444".into(),
+        "-pix_fmt".into(), "yuva444p10le".into(),
+    ]
+}
+
 fn compose_alpha_blocking(
     input: String,
     fps: Option<f32>,
@@ -1098,30 +1232,17 @@ fn compose_alpha_blocking(
     window: tauri::Window,
 ) -> Result<String, String> {
     ensure_video_input(&input)?;
-    let output = resolve_output_path(&input, output_options.as_ref(), "_alpha", "mov")?
-        .to_string_lossy()
-        .to_string();
+    let path = resolve_output_path(&input, output_options.as_ref(), "_alpha", "mov")?;
+    let mut destination = MediaOutput::claim(path, output_options.as_ref())?;
+    let output = destination.path.clone();
     let info = get_info_map(&input);
-    let full_h = info.get("height").and_then(|v| v.as_i64()).unwrap_or(0) as i64;
-    let rgb_h = full_h / 2;
-    let vf = format!(
-        "[0:v]crop={w}:{h}:0:0[rgb];[0:v]crop={w}:{h}:0:{h},format=gray,geq=lum=255:p=0[alpha];[rgb][alpha]alphamerge[out]",
-        w = info.get("width").and_then(|v| v.as_i64()).unwrap_or(0),
-        h = rgb_h,
-    );
-    let mut args = vec![
-        "-y".into(),
-        "-i".into(),
-        input.clone(),
-        "-filter_complex".into(),
-        vf,
-        "-c:v".into(),
-        "prores_ks".into(),
-        "-profile:v".into(),
-        "4444".into(),
-        "-pix_fmt".into(),
-        "yuva444p10le".into(),
-    ];
+    let width = info.get("width").and_then(Value::as_i64).unwrap_or(0);
+    let height = info.get("height").and_then(Value::as_i64).unwrap_or(0);
+    if width <= 0 || height <= 0 || height % 2 != 0 {
+        return Err("无法读取有效的上下分屏尺寸".into());
+    }
+    let mut args = vec!["-y".into(), "-i".into(), input.clone()];
+    args.extend(stacked_alpha_args(width, height / 2));
     if let Some(f) = fps {
         args.push("-r".into());
         args.push(f.to_string());
@@ -1131,6 +1252,7 @@ fn compose_alpha_blocking(
     args.push(output.clone());
     emit_log(&window, &format!("输入: {}", input));
     run_with_progress(&args, 0.0, &window, "合成透明通道")?;
+    destination.finish()?;
     emit_log(&window, &format!("输出位置: {output}"));
     Ok(output)
 }
@@ -1188,9 +1310,9 @@ fn screenshot_blocking(
     }
     let (extension, encoder) = still_image_format(&image_format)?;
     let suffix = format!("_screenshot_{time_sec:.2}s");
-    let output = resolve_output_path(&input, output_options.as_ref(), &suffix, extension)?
-        .to_string_lossy()
-        .to_string();
+    let path = resolve_output_path(&input, output_options.as_ref(), &suffix, extension)?;
+    let mut destination = MediaOutput::claim(path, output_options.as_ref())?;
+    let output = destination.path.clone();
     let crop = sanitize_crop_for_input(&input, crop)?;
     let mut vf = Vec::new();
     if let Some((x, y, w, h)) = crop {
@@ -1219,6 +1341,7 @@ fn screenshot_blocking(
         &format!("截图: {} @ {:.3}s -> {}", input, time_sec, output.clone()),
     );
     run_with_progress(&args, 0.0, &window, "截图")?;
+    destination.finish()?;
     emit_log(&window, &format!("输出位置: {output}"));
     Ok(output)
 }
@@ -1365,6 +1488,7 @@ fn export_gif_with_gifski(
         "rgba".to_string(),
         "pipe:1".to_string(),
     ];
+    MediaBatch::check(&key)?;
     let mut command = media_command("ffmpeg");
     command
         .args(args)
@@ -1399,6 +1523,14 @@ fn export_gif_with_gifski(
         .insert(key.clone(), cancelled.clone());
 
     let writer_window = window.clone();
+    if MediaBatch::check(&key).is_err() {
+        cancelled.store(true, Ordering::Relaxed);
+        if let Ok(mut guard) = active.lock() {
+            if let Some(child) = guard.as_mut() {
+                let _ = child.kill();
+            }
+        }
+    }
     let writer_cancelled = cancelled.clone();
     let writer_thread = match thread::Builder::new()
         .name("gifski-writer".into())
@@ -1488,7 +1620,7 @@ fn export_gif_with_gifski(
         .take()
         .ok_or("GIF 任务已取消")?
         .wait()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string());
     let stderr_last = stderr_thread.join().unwrap_or_default();
     let writer_join = writer_thread.join();
     remove_active_ffmpeg(&key, task_id)?;
@@ -1504,7 +1636,7 @@ fn export_gif_with_gifski(
     if let Some(error) = collect_error {
         return Err(format!("Gifski 接收帧失败: {error}"));
     }
-    if !status.success() {
+    if !status?.success() {
         return Err(format!("ffmpeg 解码失败: {stderr_last}"));
     }
     if frame_index == 0 {
@@ -1549,9 +1681,9 @@ fn export_gif_blocking(
     if !(1..=8192).contains(&width) || !(1..=8192).contains(&height) {
         return Err("GIF 输出尺寸必须在 1 到 8192 像素之间".into());
     }
-    let output = resolve_output_path(&input, output_options.as_ref(), "", "gif")?
-        .to_string_lossy()
-        .to_string();
+    let path = resolve_output_path(&input, output_options.as_ref(), "", "gif")?;
+    let mut destination = MediaOutput::claim(path, output_options.as_ref())?;
+    let output = destination.path.clone();
     let crop = sanitize_crop_for_input(&input, crop)?;
     let mut vf = Vec::new();
     if let Some((x, y, w, h)) = crop {
@@ -1584,11 +1716,11 @@ fn export_gif_blocking(
         &window,
     );
     if gifski_result.is_ok() {
+        destination.finish()?;
         emit_log(&window, &format!("输出位置: {output}"));
         return Ok(output);
     }
     let gifski_error = gifski_result.unwrap_err();
-    let _ = std::fs::remove_file(&output);
     if gifski_error == "任务已取消" || gifski_error == "GIF 任务已取消" {
         return Err(gifski_error);
     }
@@ -1637,6 +1769,7 @@ fn export_gif_blocking(
     result.map_err(|fallback_error| {
         format!("Gifski 失败: {gifski_error}; FFmpeg 回退也失败: {fallback_error}")
     })?;
+    destination.finish()?;
     emit_log(&window, &format!("输出位置: {output}"));
     Ok(output)
 }
@@ -1654,9 +1787,9 @@ fn export_webp_blocking(
     window: tauri::Window,
 ) -> Result<String, String> {
     ensure_video_input(&input)?;
-    let output = resolve_output_path(&input, output_options.as_ref(), "", "webp")?
-        .to_string_lossy()
-        .to_string();
+    let path = resolve_output_path(&input, output_options.as_ref(), "", "webp")?;
+    let mut destination = MediaOutput::claim(path, output_options.as_ref())?;
+    let output = destination.path.clone();
     let dur = probe_duration(&input);
     let crop = sanitize_crop_for_input(&input, crop)?;
     let mut vf = Vec::new();
@@ -1691,6 +1824,7 @@ fn export_webp_blocking(
     ];
     emit_log(&window, &format!("导出 WebP: {} -> {}", input, output));
     run_with_progress(&args, dur, &window, "导出 WebP")?;
+    destination.finish()?;
     emit_log(&window, &format!("输出位置: {output}"));
     Ok(output)
 }
@@ -1726,6 +1860,9 @@ fn export_image_sequence_blocking(
         .map_err(|_| "序列帧图片格式仅支持 JPEG、PNG、WebP、TIFF 和 BMP".to_string())?;
     let marker = resolve_output_path(&input, output_options.as_ref(), "_frames", extension)?;
     // 序列帧始终按素材落到独立目录；同名素材或重复导出自动追加序号。
+    let _marker = OutputPathReservation::for_unique_output(
+        &marker, output_options.as_ref().is_some_and(|o| o.unique_name),
+    );
     let directory_base = marker.with_extension("");
     let output_directory = loop {
         let candidate = unique_output_directory(directory_base.clone())?;
@@ -1887,9 +2024,9 @@ fn export_segment_blocking(
     window: tauri::Window,
 ) -> Result<String, String> {
     ensure_video_input(&input)?;
-    let output = resolve_output_path(&input, output_options.as_ref(), "_clip", &out_format)?
-        .to_string_lossy()
-        .to_string();
+    let path = resolve_output_path(&input, output_options.as_ref(), "_clip", &out_format)?;
+    let mut destination = MediaOutput::claim(path, output_options.as_ref())?;
+    let output = destination.path.clone();
     let dur = probe_duration(&input);
     let crop = sanitize_crop_for_input(&input, crop)?;
     let mut vf = Vec::new();
@@ -1929,10 +2066,8 @@ fn export_segment_blocking(
     }
     args.push(output.clone());
     emit_log(&window, &format!("截取片段: {} -> {}", input, output));
-    if let Err(error) = run_with_progress(&args, dur, &window, "截取片段") {
-        let _ = std::fs::remove_file(&output);
-        return Err(error);
-    }
+    run_with_progress(&args, dur, &window, "截取片段")?;
+    destination.finish()?;
     emit_log(&window, &format!("输出位置: {output}"));
     Ok(output)
 }
@@ -2251,8 +2386,10 @@ fn transcode_blocking(
             "等待处理",
         );
         let dur = preprocessing.as_ref().map(|plan| plan.duration).unwrap_or_else(|| probe_duration(p));
-        let out = match resolve_output_path(p, output_options.as_ref(), "", ext) {
-            Ok(path) => path.to_string_lossy().to_string(),
+        let mut destination = match resolve_output_path(p, output_options.as_ref(), "", ext)
+            .and_then(|path| MediaOutput::claim(path, output_options.as_ref()))
+        {
+            Ok(file) => file,
             Err(error) => {
                 failed += 1;
                 emit_file_log(&window, "file_end", file_index + 1, files.len(), p, "fail", &error);
@@ -2262,13 +2399,7 @@ fn transcode_blocking(
                 continue;
             }
         };
-        // Keep a unique destination reserved until FFmpeg has created or abandoned it.
-        let _output_reservation = OutputPathReservation::for_unique_output(
-            Path::new(&out),
-            output_options
-                .as_ref()
-                .is_some_and(|options| options.unique_name),
-        );
+        let out = destination.path.clone();
 
         // ── 仅音频：显式移除视频轨，不再误用视频流复制 ──
         if audio_only {
@@ -2296,7 +2427,7 @@ fn transcode_blocking(
                     phase_index: 0,
                     phase_count: 1,
                 },
-            ) {
+            ).and_then(|_| destination.finish()) {
                 if cancelled.load(Ordering::Relaxed) {
                     batch_cancelled = true;
                     items.push(TranscodeItemResult { source_path: p.clone(), status: "canceled".into(), output_path: None, error: None });
@@ -2361,7 +2492,7 @@ fn transcode_blocking(
                     phase_index: 0,
                     phase_count: 1,
                 },
-            ) {
+            ).and_then(|_| destination.finish()) {
                 if cancelled.load(Ordering::Relaxed) {
                     batch_cancelled = true;
                     items.push(TranscodeItemResult { source_path: p.clone(), status: "canceled".into(), output_path: None, error: None });
@@ -2510,8 +2641,7 @@ fn transcode_blocking(
                 loudnorm,
             );
         }
-        output_args.push("-f".into());
-        output_args.push(ext.to_string());
+        // The extension identifies the container, but is not a muxer name (mkv, ts, wmv).
         emit_log(&window, &format!("转码: {}", p));
         let use_two_pass = two_pass
             && (is_bitrate || is_filesize)
@@ -2579,6 +2709,7 @@ fn transcode_blocking(
                 )
             })();
             cleanup_passlog(&passlog);
+            let result = result.and_then(|_| destination.finish());
             if let Err(error) = result {
                 if cancelled.load(Ordering::Relaxed) {
                     batch_cancelled = true;
@@ -2607,7 +2738,7 @@ fn transcode_blocking(
                     phase_index: 0,
                     phase_count: 1,
                 },
-            ) {
+            ).and_then(|_| destination.finish()) {
                 if cancelled.load(Ordering::Relaxed) {
                     batch_cancelled = true;
                     items.push(TranscodeItemResult { source_path: p.clone(), status: "canceled".into(), output_path: None, error: None });
@@ -2669,6 +2800,7 @@ fn mix_blocking(
     emit_log(&window, &format!("开始混音，共 {} 个文件", files.len()));
     let mut outputs = Vec::new();
     for (file_index, p) in files.iter().enumerate() {
+        MediaBatch::check(window.label())?;
         emit_file_log(
             &window,
             "file_start",
@@ -2679,15 +2811,9 @@ fn mix_blocking(
             "等待混音",
         );
         let dur = probe_duration(p);
-        let out = resolve_output_path(p, output_options.as_ref(), "_mix", "mp4")?
-            .to_string_lossy()
-            .to_string();
-        let _output_reservation = OutputPathReservation::for_unique_output(
-            Path::new(&out),
-            output_options
-                .as_ref()
-                .is_some_and(|options| options.unique_name),
-        );
+        let path = resolve_output_path(p, output_options.as_ref(), "_mix", "mp4")?;
+        let mut destination = MediaOutput::claim(path, output_options.as_ref())?;
+        let out = destination.path.clone();
         // 按开关逐项拼接音频滤镜链；关闭的项不进入实际命令
         let mut filters: Vec<String> = Vec::new();
         if compand_on {
@@ -2738,6 +2864,7 @@ fn mix_blocking(
             },
         )?;
         emit_log(&window, &format!("输出位置: {out}"));
+        destination.finish()?;
         outputs.push(out);
         emit_file_log(
             &window,
@@ -2791,6 +2918,34 @@ fn video_codec_label(codec: &str) -> &str {
     }
 }
 
+#[derive(Default)]
+struct BlackFrames {
+    seen_picture: bool,
+    pending: usize,
+    internal: usize,
+}
+
+impl BlackFrames {
+    fn observe(&mut self, line: &str) {
+        let Some(percentage) = line.split_ascii_whitespace()
+            .find_map(|part| part.strip_prefix("pblack:")?.parse::<u8>().ok())
+        else { return };
+        if percentage < 99 {
+            self.seen_picture = true;
+            self.internal += self.pending;
+            self.pending = 0;
+        } else if self.seen_picture {
+            self.pending += 1;
+        }
+    }
+}
+
+fn black_frame_args(path: &str) -> Vec<String> {
+    ["-nostdin", "-v", "info", "-i", path, "-map", "0:v:0",
+     "-vf", "blackframe=amount=0:threshold=32", "-f", "null", null_device()]
+        .into_iter().map(str::to_owned).collect()
+}
+
 fn check_blocking(
     paths: Vec<String>,
     fps_tolerance: f32,
@@ -2819,6 +2974,7 @@ fn check_blocking(
     emit_log(&window, &format!("开始检测，共 {} 个文件", files.len()));
     let standard_fps: [f32; 8] = [23.976, 24.0, 25.0, 29.97, 30.0, 50.0, 59.94, 60.0];
     for (file_index, p) in files.iter().enumerate() {
+        MediaBatch::check(window.label())?;
         let progress_context = ProgressContext {
             file_index,
             file_count: files.len(),
@@ -2857,7 +3013,13 @@ fn check_blocking(
             ])
             .output()
             .map_err(|e| e.to_string())?;
-        let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+        MediaBatch::check(window.label())?;
+        let v: Value = if out.status.success() {
+            serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
+        } else {
+            emit_log(&window, &format!("[FAIL] ffprobe: {}", String::from_utf8_lossy(&out.stderr).trim()));
+            Value::Null
+        };
         emit_log(&window, &format!("检查目标: {}", p));
         let streams = v["streams"].as_array().cloned().unwrap_or_default();
         let video = streams.iter().find(|s| s["codec_type"] == "video");
@@ -2972,22 +3134,20 @@ fn check_blocking(
                 warns.push(format!("帧率 {:.3} 偏离标准 {:.3}", fps, nearest));
             }
         }
-        // 黑帧检测（启用时，检测开头是否有黑色帧）
         if black_detect {
-            let _b_out = media_command("ffmpeg")
-                .args([
-                    "-v",
-                    "quiet",
-                    "-i",
-                    p,
-                    "-vf",
-                    "blackframe=amount=99:threshold=32",
-                    "-f",
-                    "null",
-                    null_device(),
-                ])
-                .output();
-            // 黑帧检测为可选的辅助项：不阻断主流程，忽略执行错误
+            let mut frames = BlackFrames::default();
+            let duration = v["format"]["duration"].as_str()
+                .and_then(|text| text.parse().ok()).unwrap_or_default();
+            let result = run_media(
+                &black_frame_args(p), duration, &window, "黑帧检测", Some(p),
+                progress_context, |line| frames.observe(line),
+            );
+            MediaBatch::check(window.label())?;
+            if let Err(error) = result {
+                warns.push(format!("黑帧检测失败: {error}"));
+            } else if frames.internal > 0 {
+                warns.push(format!("检测到 {} 个中间黑帧", frames.internal));
+            }
         }
         if warns.is_empty() {
             emit_log(
@@ -4619,15 +4779,19 @@ fn list_media_tree_blocking(path: String) -> Result<MediaTreeListing, String> {
 
 /// 读取媒体文件原始字节，供前端用 Blob URL 在 <video> 中预览（Tauri 无资产协议时的最佳方案）
 fn read_media_file_blocking(path: String) -> Result<Vec<u8>, String> {
-    let meta = std::fs::metadata(&path).map_err(|e| format!("无法访问文件: {}", e))?;
-    const MAX: u64 = 1_500_000_000; // 1.5GB 预览上限，避免内存爆炸
-    if meta.len() > MAX {
-        return Err(format!(
-            "文件过大（{:.1}GB），预览仅支持小于 1.5GB 的文件",
-            meta.len() as f64 / 1e9
-        ));
+    // Only the last-resort Blob preview reads an entire file. Bound even a growing file.
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    let file = std::fs::File::open(&path).map_err(|e| format!("无法访问文件: {e}"))?;
+    let too_large = "文件超过 64 MiB，无法使用内存预览";
+    if file.metadata().map_err(|e| e.to_string())?.len() > LIMIT {
+        return Err(too_large.into());
     }
-    std::fs::read(&path).map_err(|e| format!("读取失败: {}", e))
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(too_large.into());
+    }
+    Ok(bytes)
 }
 
 fn preview_frame_blocking(path: String, time_sec: f32, max_width: i32) -> Result<Vec<u8>, String> {
@@ -4802,6 +4966,7 @@ async fn compose_alpha(
     output_options: Option<OutputOptions>,
     window: tauri::Window,
 ) -> Result<String, String> {
+    let _batch = MediaBatch::start(window.label())?;
     run_blocking(move || compose_alpha_blocking(input, fps, output_options, window)).await
 }
 
@@ -4818,6 +4983,7 @@ async fn screenshot(
     output_options: Option<OutputOptions>,
     window: tauri::Window,
 ) -> Result<String, String> {
+    let _batch = MediaBatch::start(window.label())?;
     run_blocking(move || {
         screenshot_blocking(
             input,
@@ -4849,6 +5015,7 @@ async fn export_gif(
     window: tauri::Window,
 ) -> Result<String, String> {
     let compression = GifCompression::parse(compression.as_deref())?;
+    let _batch = MediaBatch::start(window.label())?;
     run_blocking(move || {
         export_gif_blocking(
             input,
@@ -4879,6 +5046,7 @@ async fn export_webp(
     output_options: Option<OutputOptions>,
     window: tauri::Window,
 ) -> Result<String, String> {
+    let _batch = MediaBatch::start(window.label())?;
     run_blocking(move || {
         export_webp_blocking(
             input,
@@ -4911,6 +5079,7 @@ async fn export_image_sequence(
     output_options: Option<OutputOptions>,
     window: tauri::Window,
 ) -> Result<String, String> {
+    let _batch = MediaBatch::start(window.label())?;
     run_blocking(move || {
         export_image_sequence_blocking(
             input,
@@ -4950,6 +5119,7 @@ async fn export_segment(
     output_options: Option<OutputOptions>,
     window: tauri::Window,
 ) -> Result<String, String> {
+    let _batch = MediaBatch::start(window.label())?;
     run_blocking(move || {
         export_segment_blocking(
             input,
@@ -5014,16 +5184,10 @@ async fn transcode(
     preprocessing: Option<workflow_script::ScriptPlan>,
     window: tauri::Window,
 ) -> Result<TranscodeBatchResult, String> {
-    let cancelled = {
-        let mut flags = transcode_cancel_flags().lock().map_err(|error| error.to_string())?;
-        let flag = flags
-            .entry(window.label().to_string())
-            .or_insert_with(|| Arc::new(AtomicBool::new(false)))
-            .clone();
-        flag.store(false, Ordering::Relaxed);
-        flag
-    };
+    let batch = MediaBatch::start(window.label())?;
+    let cancelled = batch.cancelled.clone();
     run_blocking(move || {
+        let _batch = batch;
         transcode_blocking(
             paths,
             video_codec,
@@ -5080,6 +5244,7 @@ async fn mix(
     output_options: Option<OutputOptions>,
     window: tauri::Window,
 ) -> Result<Vec<String>, String> {
+    let _batch = MediaBatch::start(window.label())?;
     run_blocking(move || {
         mix_blocking(
             paths,
@@ -5109,6 +5274,7 @@ async fn check(
     expected_codec: String,
     window: tauri::Window,
 ) -> Result<CheckSummary, String> {
+    let _batch = MediaBatch::start(window.label())?;
     run_blocking(move || {
         check_blocking(
             paths,
@@ -5199,6 +5365,7 @@ fn write_workflow_log_blocking(directory: String, name: String, content: String)
     let safe_name = sanitize_filename_component(&name);
     let file_name = if safe_name.is_empty() { "workflow.log".to_string() } else { safe_name };
     let target = unique_output_path(directory.join(file_name))?;
+    let _reservation = OutputPathReservation::for_unique_output(&target, true);
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
     let temporary = directory.join(format!(".shadowencoder-log-{}-{stamp}.tmp", std::process::id()));
     let mut file = std::fs::File::create(&temporary).map_err(|error| format!("创建日志文件失败: {error}"))?;
@@ -5229,8 +5396,8 @@ async fn get_storage_volume(path: String) -> Result<StorageVolume, String> {
 }
 
 #[tauri::command]
-async fn read_media_file(path: String) -> Result<Vec<u8>, String> {
-    run_blocking(move || read_media_file_blocking(path)).await
+async fn read_media_file(path: String) -> Result<tauri::ipc::Response, String> {
+    run_blocking(move || read_media_file_blocking(path)).await.map(tauri::ipc::Response::new)
 }
 
 #[tauri::command]
@@ -5439,6 +5606,145 @@ mod tests {
         options.name_template = "{name}.{ext}".into();
         assert_eq!(resolve_output_path(&input.to_string_lossy(), Some(&options), "", "mp4").unwrap(), root.join("clip.v2.mp4"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn media_outputs_avoid_collisions_and_only_remove_own_partial_files() {
+        let dir = dit_test_root("media-output");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("movie.mp4");
+        std::fs::write(&target, b"original").unwrap();
+        let mut first = MediaOutput::claim(target.clone(), None).unwrap();
+        assert_eq!(Path::new(&first.path), dir.join("movie_2.mp4"));
+        let mut second = MediaOutput::claim(target.clone(), None).unwrap();
+        assert_ne!(first.path, second.path);
+        assert!(second.finish().is_err());
+        std::fs::write(&second.path, b"partial").unwrap();
+        let abandoned = second.path.clone();
+        drop(second);
+        assert!(!Path::new(&abandoned).exists());
+        assert!(!reserved_output_paths().lock().unwrap().contains(&output_reservation_key(Path::new(&abandoned))));
+        std::fs::write(&first.path, b"complete").unwrap();
+        first.finish().unwrap();
+        drop(first);
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        assert_eq!(std::fs::read(dir.join("movie_2.mp4")).unwrap(), b"complete");
+        let options = test_output_options("source", &dir, "");
+        let mut reserved = options;
+        reserved.unique_name = true;
+        let raced = unique_output_path(dir.join("race.gif")).unwrap();
+        std::fs::write(&raced, b"external").unwrap();
+        assert!(MediaOutput::claim(raced.clone(), Some(&reserved)).is_err());
+        assert_eq!(std::fs::read(raced).unwrap(), b"external");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn media_batch_stop_survives_parallel_branches_and_expires_on_last_exit() {
+        let key = "parallel-test";
+        let a = MediaBatch::start(key).unwrap();
+        let b = MediaBatch::start(key).unwrap();
+        assert!(MediaBatch::cancel(key).unwrap());
+        assert!(a.cancelled.load(Ordering::Relaxed));
+        drop(a);
+        assert!(MediaBatch::check(key).is_err());
+        assert!(MediaBatch::start(key).is_err());
+        assert!(b.cancelled.load(Ordering::Relaxed));
+        drop(b);
+        assert!(!MediaBatch::cancel(key).unwrap());
+        let next = MediaBatch::start(key).unwrap();
+        assert!(!next.cancelled.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn media_tool_versions_reject_legacy_wrappers_and_wrong_programs() {
+        assert_eq!(parse_media_major("ffmpeg version N-55702-g920046a", "ffmpeg"), None);
+        assert_eq!(parse_media_major("ffmpeg version 9.0", "ffprobe"), None);
+        assert_eq!(parse_media_major("ffprobe version 8.1-essentials_build", "ffprobe"), Some(8));
+        assert_eq!(parse_media_major("ffmpeg version 9.0", "ffmpeg"), Some(9));
+    }
+
+    #[test]
+    fn media_preview_reads_exact_bytes_and_rejects_large_fallbacks() {
+        let path = dit_test_root("blob");
+        std::fs::write(&path, [0, 128, 255]).unwrap();
+        let name = path.to_string_lossy().to_string();
+        assert_eq!(read_media_file_blocking(name.clone()).unwrap(), [0, 128, 255]);
+        std::fs::File::create(&path).unwrap().set_len(64 * 1024 * 1024 + 1).unwrap();
+        assert!(read_media_file_blocking(name).unwrap_err().contains("64 MiB"));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stacked_alpha_preserves_a_nonconstant_mask() {
+        let path = dit_test_root("alpha").with_extension("mov");
+        let result = media_command("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i",
+                "color=black:s=64x64,drawbox=x=32:y=32:w=32:h=32:c=white:t=fill"])
+            .args(stacked_alpha_args(64, 32))
+            .args(["-frames:v", "1"]).arg(&path).output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let mask = media_command("ffmpeg").args(["-v", "error", "-i"]).arg(&path)
+            .args(["-vf", "alphaextract", "-pix_fmt", "gray", "-f", "rawvideo", "-"])
+            .output().unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(mask.stdout.len(), 64 * 32);
+        assert!(mask.stdout[4] < 32 && mask.stdout[60] > 220);
+    }
+
+    #[test]
+    fn black_frames_ignore_leading_and_trailing_runs() {
+        let mut frames = BlackFrames::default();
+        for value in [100, 98, 99, 100, 0, 100] {
+            frames.observe(&format!("frame:0 pblack:{value} pts:0"));
+        }
+        assert_eq!(frames.internal, 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn media_tools_mux_probe_detect_and_stop_real_processes() {
+        for name in ["ffmpeg", "ffprobe"] {
+            let path = resolve_media_program(name);
+            assert!(path.is_absolute() && media_tool_major(&path, name).unwrap() >= 8);
+        }
+        let dir = dit_test_root("mux");
+        std::fs::create_dir_all(&dir).unwrap();
+        for extension in ["mkv", "ts"] {
+            let mut file = MediaOutput::claim(dir.join(format!("sample.{extension}")), None).unwrap();
+            let output = media_command("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i",
+                    "color=white:s=64x48:r=5:d=1", "-vf", "drawbox=color=black:t=fill:enable=eq(n\\,2)",
+                    "-c:v", "libx264", &file.path]).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            file.finish().unwrap();
+            let probe = media_command("ffprobe")
+                .args(["-v", "error", "-show_entries", "format=format_name", &file.path])
+                .output().unwrap();
+            let expected = if extension == "ts" { "mpegts" } else { "matroska" };
+            assert!(String::from_utf8_lossy(&probe.stdout).contains(expected));
+            let scan = media_command("ffmpeg").args(black_frame_args(&file.path)).output().unwrap();
+            let mut frames = BlackFrames::default();
+            for line in String::from_utf8_lossy(&scan.stderr).lines() {
+                frames.observe(line);
+            }
+            assert_eq!(frames.internal, 1);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let key = "stop-process-test";
+        let child = media_command("ffmpeg")
+            .args(["-nostdin", "-re", "-f", "lavfi", "-i", "color=d=5", "-f", "null", "-"])
+            .stderr(Stdio::null()).spawn().unwrap();
+        let active = Arc::new(Mutex::new(Some(child)));
+        register_active_ffmpeg(key, 1, active.clone()).unwrap();
+        assert_eq!(stop_active_ffmpeg("different-window").unwrap(), 0);
+        assert_eq!(stop_active_ffmpeg(key).unwrap(), 1);
+        let status = active.lock().unwrap().take().unwrap().wait().unwrap();
+        assert!(!status.success());
+        remove_active_ffmpeg(key, 1).unwrap();
+        assert_eq!(stop_active_ffmpeg(key).unwrap(), 0);
     }
 
     #[test]
@@ -6082,34 +6388,26 @@ fn agent_request(
 }
 
 fn probe_media_tool_major_9(dir: &Path, name: &str) -> bool {
-    let candidate = dir.join(format!("{name}.exe"));
+    media_tool_major(&dir.join(format!("{name}.exe")), name) == Some(9)
+}
+
+fn media_tool_major(candidate: &Path, name: &str) -> Option<u32> {
     if !candidate.is_file() {
-        return false;
+        return None;
     }
-    let mut cmd = Command::new(&candidate);
+    let mut cmd = Command::new(candidate);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let Ok(output) = cmd
-        .arg("-version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-    else {
-        return false;
-    };
+    let output = cmd.arg("-version").stdin(Stdio::null()).output().ok()?;
     if !output.status.success() {
-        return false;
+        return None;
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let prefix = format!("{name} version ");
-    text.lines()
-        .next()
-        .and_then(|line| line.strip_prefix(&prefix))
-        .and_then(|rest| rest.split('.').next())
-        .and_then(|major| major.parse::<u32>().ok())
-        .map(|major| major == 9)
-        .unwrap_or(false)
+    parse_media_major(&String::from_utf8_lossy(&output.stdout), name)
+}
+
+fn parse_media_major(text: &str, name: &str) -> Option<u32> {
+    text.lines().next()?.strip_prefix(&format!("{name} version "))?
+        .split('.').next()?.parse().ok()
 }
 
 #[cfg(target_os = "windows")]
@@ -6217,6 +6515,11 @@ fn main() {
 
     tauri::Builder::default()
         .manage(mpv_player::MpvState::default())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                let _ = cancel_ffmpeg(window.clone());
+            }
+        })
         .setup(|app| {
             let app_data_dir = if std::env::var("SHADOW_MANAGED_PRODUCT_ID").ok().as_deref()
                 == Some("shadowencoder")

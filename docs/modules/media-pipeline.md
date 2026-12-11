@@ -94,13 +94,14 @@ interface OutputOptions {
   fpsLabel?: string;       // 如 25fps / orig / audio
   codecLabel?: string;     // 如 H264 / H265 / AV1 / ProRes / copy
   bitrateLabel?: string;   // 如 CRF23 / 5Mbps / 10MB / copy
-  uniqueName?: boolean;    // 仅显式为 true 时启用同名自动追加序号避让（如 Agent 任务、超分等）
+  uniqueName?: boolean;    // 显式为 true 时在解析路径时就预留唯一名称
 }
 ```
 
 - **同名输出与覆盖边界（按源码实装）**：
-  - **源文件始终受保护**：`resolve_output_path`（`main.rs`）无条件校验输出路径不能等于输入源文件（`output_paths_equal` 相等直接报错拒绝）。
-  - **既有同名成品的避让依赖显式 `uniqueName: true`**：仅当调用方显式传入 `uniqueName: true`（例如 Agent 任务、超分 `upscale_run`、分组批次等）时，后端才走 `unique_output_path` + `OutputPathReservation` 追加 `_2`、`_3` 避让；普通 GUI 路径经 `toOutputSettings()`（`OutputSettings.tsx`）默认**不设置** `uniqueName: true`，且转码与片段截取（`main.rs`）向 FFmpeg 传入 `-y`，因此若目标位置已存在与源文件不同的同名成品文件，普通 GUI 转码/截取可能直接覆盖该已有成品。
+  - **源文件与成品保护** — 普通 GUI 仍拒绝直接写回原文件。Agent 等显式启用 `uniqueName` 的调用在路径解析时避让同名文件。其余单文件编码和导出在创建输出前进行避让，追加 `_2`、`_3` 等序号。
+  - **单文件写入** — `MediaOutput` 用 `create_new` 独占新文件。仅成功写出非空文件才保留，正常报错或取消时清理本次创建的文件并释放路径预留。写入期间目标文件可见，不提供断电恢复。
+  - **封装与检测** — 转码由输出扩展名推断封装。检测按至少 99% 黑像素识别黑帧，只统计前后都有非黑帧的区间。检测异常写入警告。
   - **无 `_se` 默认后缀**：v2.2.1 起转码默认不再追加 `_se` 后缀。
 - **文件名净化**：`sanitize_filename_component` 统一过滤非法路径字符与控制字符，`ensure_simple_relative_dir` 阻止 `..` 或绝对路径注入子目录字段。
 
@@ -117,7 +118,9 @@ interface OutputOptions {
 1. **FFmpeg / FFprobe 解析顺序（`resolve_media_program`）**：
    - Windows 下优先读取绝对路径环境变量 `SHADOW_RUNTIME_FFMPEG` / `SHADOW_RUNTIME_FFPROBE`（用于 THE SHADOW Manager 共享运行时互操作）；
    - 其次检查当前可执行文件同目录的 `ffmpeg.exe` / `ffprobe.exe`；
-   - 最后回退至系统 `PATH`。
+   - 调试构建再检查仓库 `ffmpeg/win`，最后按顺序检查 `PATH` 中的绝对目录。每个程序分别用 `-version` 校验名称和主版本（运行时至少 8），缓存首个匹配结果。缺少合格工具则启动失败，替换运行时后需重新启动应用。
+   - 窗口内并行媒体命令共享停止信号，最后一个命令退出后释放。前端等待停止请求返回后才开放下一轮，转码全败会反馈失败，部分成功保留已有输出。
+   - Blob 预览回退使用二进制 IPC，上限 64 MiB。原生 mpv 与 asset 流式路径不受该限制。
 2. **无窗口执行**：所有媒体子进程必须经 `media_command` 启动，Windows 统一传入 `CREATE_NO_WINDOW`，防止闪现黑框（配有防回归测试 `app/tests/mediaProcess.test.mjs`）。
 3. **版本门禁**：分发输入固定校验 FFmpeg 9.x（详见 [docs/ffmpeg.md](../ffmpeg.md) 与 `app/tests/verifyFfmpeg.test.mjs`）。
 
