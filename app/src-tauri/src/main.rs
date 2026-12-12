@@ -1,12 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_ipc;
-mod workflow_script;
+mod alpha;
+#[cfg(windows)]
+mod matting;
 #[cfg(target_os = "linux")]
 mod mpv_gpu;
 mod mpv_player;
 #[cfg(target_os = "windows")]
 mod mpv_windows;
+mod upscale;
+mod workflow_script;
 
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
@@ -921,6 +925,11 @@ fn stop_active_ffmpeg(key: &str) -> Result<usize, String> {
 
 #[tauri::command]
 fn cancel_ffmpeg(window: tauri::Window) -> Result<bool, String> {
+    let upscale_cancelled = upscale::cancel_for(window.label())?;
+    #[cfg(windows)]
+    let matting_cancelled = matting::cancel_for(window.label());
+    #[cfg(not(windows))]
+    let matting_cancelled = false;
     let gif_cancelled = if let Some(cancelled) = gif_cancel_flags()
         .lock()
         .map_err(|error| error.to_string())?
@@ -956,7 +965,12 @@ fn cancel_ffmpeg(window: tauri::Window) -> Result<bool, String> {
     } else if gif_cancelled {
         emit_log(&window, "[CANCEL] 正在停止 Gifski 编码");
     }
-    Ok(stopped > 0 || gif_cancelled || dit_cancelled || media_cancelled)
+    Ok(stopped > 0
+        || gif_cancelled
+        || dit_cancelled
+        || media_cancelled
+        || upscale_cancelled
+        || matting_cancelled)
 }
 
 async fn run_blocking<F, T>(task: F) -> Result<T, String>
@@ -1210,52 +1224,6 @@ fn collect_dir(
 }
 
 /* ════════════ Alpha 工具命令（精确复刻） ════════════ */
-
-fn stacked_alpha_args(width: i64, half_height: i64) -> Vec<String> {
-    let filter = format!(
-        "[0:v]crop={width}:{half_height}:0:0[rgb];[0:v]crop={width}:{half_height}:0:{half_height},format=gray[alpha];[rgb][alpha]alphamerge[out]"
-    );
-    vec![
-        "-filter_complex".into(), filter,
-        "-map".into(), "[out]".into(),
-        "-map".into(), "0:a?".into(),
-        "-c:v".into(), "prores_ks".into(),
-        "-profile:v".into(), "4444".into(),
-        "-pix_fmt".into(), "yuva444p10le".into(),
-    ]
-}
-
-fn compose_alpha_blocking(
-    input: String,
-    fps: Option<f32>,
-    output_options: Option<OutputOptions>,
-    window: tauri::Window,
-) -> Result<String, String> {
-    ensure_video_input(&input)?;
-    let path = resolve_output_path(&input, output_options.as_ref(), "_alpha", "mov")?;
-    let mut destination = MediaOutput::claim(path, output_options.as_ref())?;
-    let output = destination.path.clone();
-    let info = get_info_map(&input);
-    let width = info.get("width").and_then(Value::as_i64).unwrap_or(0);
-    let height = info.get("height").and_then(Value::as_i64).unwrap_or(0);
-    if width <= 0 || height <= 0 || height % 2 != 0 {
-        return Err("无法读取有效的上下分屏尺寸".into());
-    }
-    let mut args = vec!["-y".into(), "-i".into(), input.clone()];
-    args.extend(stacked_alpha_args(width, height / 2));
-    if let Some(f) = fps {
-        args.push("-r".into());
-        args.push(f.to_string());
-    }
-    args.push("-c:a".into());
-    args.push("copy".into());
-    args.push(output.clone());
-    emit_log(&window, &format!("输入: {}", input));
-    run_with_progress(&args, 0.0, &window, "合成透明通道")?;
-    destination.finish()?;
-    emit_log(&window, &format!("输出位置: {output}"));
-    Ok(output)
-}
 
 fn still_image_format(image_format: &str) -> Result<(&'static str, &'static str), String> {
     match image_format.trim().to_ascii_lowercase().as_str() {
@@ -4229,36 +4197,6 @@ async fn dit_backup(
 
 /* ════════════ 元数据 / 选择 / 预览 / 更新 ════════════ */
 
-fn get_info_map(path: &str) -> std::collections::HashMap<String, Value> {
-    let mut m = std::collections::HashMap::new();
-    let out = media_command("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=width,height",
-            "-of",
-            "json",
-            path,
-        ])
-        .output();
-    if let Ok(o) = out {
-        if let Ok(v) = serde_json::from_slice::<Value>(&o.stdout) {
-            if let Some(s) = v["streams"].as_array().and_then(|a| a.first()) {
-                if let Some(w) = s["width"].as_i64() {
-                    m.insert("width".into(), w.into());
-                }
-                if let Some(h) = s["height"].as_i64() {
-                    m.insert("height".into(), h.into());
-                }
-            }
-        }
-    }
-    m
-}
-
 fn get_video_info_blocking(path: String) -> Result<Value, String> {
     let output = media_command("ffprobe")
         .args([
@@ -4272,7 +4210,15 @@ fn get_video_info_blocking(path: String) -> Result<Value, String> {
         ])
         .output()
         .map_err(|e| e.to_string())?;
-    serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
+    let mut info: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+    if let Some(video) = info["streams"]
+        .as_array()
+        .and_then(|streams| streams.iter().find(|s| s["codec_type"] == "video"))
+    {
+        let has_alpha = alpha::has_alpha(video);
+        info["has_alpha"] = Value::Bool(has_alpha);
+    }
+    Ok(info)
 }
 
 /// 前端文件/文件夹选择：rfd 现代系统对话框（与 OpenFileDialog 同风格，支持多选）
@@ -4964,10 +4910,16 @@ async fn compose_alpha(
     input: String,
     fps: Option<f32>,
     output_options: Option<OutputOptions>,
+    layout: Option<alpha::Layout>,
+    format: Option<String>,
+    preset: Option<alpha::Preset>,
     window: tauri::Window,
 ) -> Result<String, String> {
     let _batch = MediaBatch::start(window.label())?;
-    run_blocking(move || compose_alpha_blocking(input, fps, output_options, window)).await
+    run_blocking(move || {
+        alpha::compose(input, fps, output_options, layout, format, preset, &window)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -5673,24 +5625,6 @@ mod tests {
         std::fs::File::create(&path).unwrap().set_len(64 * 1024 * 1024 + 1).unwrap();
         assert!(read_media_file_blocking(name).unwrap_err().contains("64 MiB"));
         std::fs::remove_file(path).unwrap();
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn stacked_alpha_preserves_a_nonconstant_mask() {
-        let path = dit_test_root("alpha").with_extension("mov");
-        let result = media_command("ffmpeg")
-            .args(["-v", "error", "-f", "lavfi", "-i",
-                "color=black:s=64x64,drawbox=x=32:y=32:w=32:h=32:c=white:t=fill"])
-            .args(stacked_alpha_args(64, 32))
-            .args(["-frames:v", "1"]).arg(&path).output().unwrap();
-        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-        let mask = media_command("ffmpeg").args(["-v", "error", "-i"]).arg(&path)
-            .args(["-vf", "alphaextract", "-pix_fmt", "gray", "-f", "rawvideo", "-"])
-            .output().unwrap();
-        std::fs::remove_file(path).unwrap();
-        assert_eq!(mask.stdout.len(), 64 * 32);
-        assert!(mask.stdout[4] < 32 && mask.stdout[60] > 220);
     }
 
     #[test]
@@ -6566,7 +6500,23 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            upscale::upscale_status,
+            upscale::upscale_download,
+            upscale::upscale_run,
+            upscale::upscale_cancel,
             compose_alpha,
+            alpha::decompose_alpha,
+            alpha::alpha_capabilities,
+            #[cfg(windows)]
+            matting::matting_status,
+            #[cfg(windows)]
+            matting::matting_models,
+            #[cfg(windows)]
+            matting::matting_download,
+            #[cfg(windows)]
+            matting::matting_preview_frame,
+            #[cfg(windows)]
+            matting::matting_run,
             screenshot,
             export_gif,
             export_webp,

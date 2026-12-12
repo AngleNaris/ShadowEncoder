@@ -1,0 +1,163 @@
+{
+  "hypir": {
+    "1": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": ""
+      }
+    },
+    "2": {
+      "class_type": "HYPIRAdvancedRestoration",
+      "inputs": {
+        "image": [
+          "1",
+          0
+        ],
+        "prompt": "high quality, detailed",
+        "upscale_factor": 2,
+        "seed": 42,
+        "model_name": "HYPIR_sd2",
+        "base_model_path": "stable-diffusion-2-1-base",
+        "model_t": 100,
+        "coeff_t": 50,
+        "lora_rank": 256,
+        "patch_size": 512,
+        "encode_patch_size": 512,
+        "decode_patch_size": 512,
+        "batch_size": 1,
+        "unload_model_after": true
+      }
+    },
+    "3": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "images": [
+          "2",
+          0
+        ],
+        "filename_prefix": ""
+      }
+    }
+  },
+  "seedvr2": {
+    "1": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": ""
+      }
+    },
+    "2": {
+      "class_type": "SeedVR2LoadDiTModel",
+      "inputs": {
+        "model": "seedvr2_ema_7b_fp8_e4m3fn.safetensors",
+        "device": "cuda:0",
+        "blocks_to_swap": 24,
+        "swap_io_components": true,
+        "offload_device": "cpu",
+        "cache_model": false,
+        "attention_mode": "sdpa"
+      }
+    },
+    "3": {
+      "class_type": "SeedVR2LoadVAEModel",
+      "inputs": {
+        "model": "ema_vae_fp16.safetensors",
+        "device": "cuda:0",
+        "encode_tiled": false,
+        "encode_tile_size": 1024,
+        "encode_tile_overlap": 128,
+        "decode_tiled": false,
+        "decode_tile_size": 1024,
+        "decode_tile_overlap": 128,
+        "tile_debug": "false",
+        "offload_device": "cpu",
+        "cache_model": false
+      }
+    },
+    "4": {
+      "class_type": "SeedVR2VideoUpscaler",
+      "inputs": {
+        "image": [
+          "1",
+          0
+        ],
+        "dit": [
+          "2",
+          0
+        ],
+        "vae": [
+          "3",
+          0
+        ],
+        "seed": 42,
+        "resolution": 1092,
+        "max_resolution": 0,
+        "batch_size": 1,
+        "uniform_batch_size": false,
+        "color_correction": "lab",
+        "temporal_overlap": 0,
+        "prepend_frames": 0,
+        "input_noise_scale": 0.0,
+        "latent_noise_scale": 0.0,
+        "offload_device": "cpu",
+        "enable_debug": false
+      }
+    },
+    "5": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "images": [
+          "4",
+          0
+        ],
+        "filename_prefix": ""
+      }
+    }
+  },
+  "recavsr": {
+    "1": {
+      "class_type": "LoadVideo",
+      "inputs": {
+        "file": ""
+      }
+    },
+    "3": {
+      "class_type": "ReCaVSRLoader",
+      "inputs": {
+        "transformer": "transformer_int8_convrot.safetensors"
+      }
+    },
+    "4": {
+      "class_type": "ReCaVSRUpscale",
+      "inputs": {
+        "model": [
+          "3",
+          0
+        ],
+        "video": [
+          "1",
+          0
+        ],
+        "scale": 2.0,
+        "color_fix": "wavelet",
+        "seed": 42,
+        "decoder": "flashdecoder",
+        "kernels": "fast",
+        "kv_offload": true,
+        "encoder": "h264 nvenc"
+      }
+    },
+    "6": {
+      "class_type": "SaveVideo",
+      "inputs": {
+        "video": [
+          "4",
+          0
+        ],
+        "filename_prefix": "recavsr/video_4k",
+        "format": "auto",
+        "codec": "auto"
+      }
+    }
+  }
+}
