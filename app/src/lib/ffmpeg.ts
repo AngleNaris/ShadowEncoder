@@ -169,8 +169,16 @@ export function parseVideoInfo(json: any): VideoInfo {
   const fr = (video.r_frame_rate || '0/1').split('/');
   const fps = fr.length === 2 ? parseFloat(fr[0]) / (parseFloat(fr[1]) || 1) : 0;
   const fmt = json?.format ?? {};
-  const pix = video.pix_fmt || '';
-  const has_alpha = /a$/.test(pix) || /rgba|argb|ya?8|yuva/.test(pix) || (video.codec_name || '').includes('prores');
+  const pix = String(video.pix_fmt || '').toLowerCase();
+  const hasAlphaTag = Boolean(
+    video.tags && Object.entries(video.tags).some(
+      ([key, value]) => key.toLowerCase() === 'alpha_mode' && (String(value) === '1'),
+    ),
+  );
+  const inferredAlpha = hasAlphaTag || [
+    'yuva', 'gbrap', 'rgba', 'bgra', 'argb', 'abgr', 'ayuv', 'ya', 'vuya',
+  ].some((prefix) => pix.startsWith(prefix));
+  const has_alpha = typeof json?.has_alpha === 'boolean' ? json.has_alpha : inferredAlpha;
   const encodedWidth = Number(video.width) || 0;
   const encodedHeight = Number(video.height) || 0;
   const sideRotation = (video.side_data_list ?? []).find((entry: any) => Number.isFinite(Number(entry?.rotation)))?.rotation;

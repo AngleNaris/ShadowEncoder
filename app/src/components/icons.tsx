@@ -195,6 +195,30 @@ export function IconAlpha({ size, className }: IconProps) {
   );
 }
 
+/** 超分：小框放大至全幅（右上放大箭头） */
+export function IconUpscale({ size, className }: IconProps) {
+  return (
+    <Svg size={size} className={className}>
+      <rect x="3" y="13" width="8" height="8" />
+      <path d="M3 10V3h18v18h-7" />
+      <path d="M13 11l5-5" />
+      <path d="M14 6h4v4" />
+    </Svg>
+  );
+}
+
+/** 抠图：硬朗方框内主体轮廓 + 透明棋盘角标（零圆角） */
+export function IconMatting({ size, className }: IconProps) {
+  return (
+    <Svg size={size} className={className}>
+      <path d="M3 3h18v18H3z" />
+      <rect x="9.5" y="6.5" width="5" height="5" />
+      <path d="M6.5 21v-3.5l2.5-2.5h6l2.5 2.5V21" />
+      <path d="M5.5 6.5h2M16.5 6.5h2" />
+    </Svg>
+  );
+}
+
 /** 截图：四角对焦框 + 中心块 */
 export function IconShot({ size, className }: IconProps) {
   return (

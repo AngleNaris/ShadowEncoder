@@ -1,11 +1,16 @@
 export const MEDIA_EXTENSIONS = new Set([
   '3g2', '3gp', 'aac', 'ac3', 'aif', 'aiff', 'alac', 'amr', 'ape', 'ari', 'arw',
   'asf', 'avi', 'avif', 'bmp', 'braw', 'caf', 'cin', 'cr2', 'cr3', 'crm', 'dng',
-  'dpx', 'dts', 'eac3', 'exr', 'flac', 'flv', 'gif', 'heic', 'heif', 'ico', 'jpeg',
-  'jpg', 'm2ts', 'm4a', 'm4v', 'mka', 'mkv', 'mov', 'mp2', 'mp3', 'mp4', 'mpeg',
-  'mpg', 'mts', 'mxf', 'nef', 'ogg', 'ogv', 'opus', 'orf', 'pcm', 'png', 'r3d',
-  'raf', 'raw', 'rm', 'rmvb', 'rw2', 'tga', 'tif', 'tiff', 'ts', 'vob', 'wav',
-  'webm', 'webp', 'wma', 'wmv',
+  'dpx', 'dts', 'eac3', 'exr', 'flac', 'flv', 'gif', 'heic', 'heif', 'ico', 'jfif',
+  'jpeg', 'jpg', 'm2ts', 'm4a', 'm4v', 'mka', 'mkv', 'mov', 'mp2', 'mp3', 'mp4',
+  'mpeg', 'mpg', 'mts', 'mxf', 'nef', 'ogg', 'ogv', 'opus', 'orf', 'pcm', 'png',
+  'r3d', 'raf', 'raw', 'rm', 'rmvb', 'rw2', 'tga', 'tif', 'tiff', 'ts', 'vob',
+  'wav', 'webm', 'webp', 'wma', 'wmv',
+]);
+
+export const IMAGE_EXTENSIONS = new Set([
+  'avif', 'bmp', 'gif', 'heic', 'heif', 'ico', 'jfif', 'jpeg', 'jpg', 'png', 'tga',
+  'tif', 'tiff', 'webp',
 ]);
 
 export const AUDIO_EXTENSIONS = new Set([
@@ -30,6 +35,10 @@ export function isMediaPath(path: string): boolean {
   return MEDIA_EXTENSIONS.has(mediaExtension(path));
 }
 
+export function isImagePath(path: string): boolean {
+  return IMAGE_EXTENSIONS.has(mediaExtension(path));
+}
+
 export function isVideoPath(path: string): boolean {
   return VIDEO_EXTENSIONS.has(mediaExtension(path));
 }
@@ -40,6 +49,10 @@ export function isAudioPath(path: string): boolean {
 
 export function isAudioVisualPath(path: string): boolean {
   return isVideoPath(path) || isAudioPath(path);
+}
+
+export function isVisualMediaPath(path: string): boolean {
+  return isImagePath(path) || isVideoPath(path);
 }
 
 export function partitionMediaPaths(

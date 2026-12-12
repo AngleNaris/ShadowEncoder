@@ -3,6 +3,8 @@ import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRe
 import { createPortal } from "react-dom";
 import { EncodeTab, MixTab, CheckTab, AlphaTab, ScreenshotTab, ExportTab, TaskRunnerProvider, useTaskRunner } from "./components/tabs";
 import { DitBackupTab, DitWorkflowTab } from "./components/DitTabs";
+import { UpscaleTab } from "./components/UpscaleTab";
+import { MattingTab } from "./components/MattingTab";
 import { MediaPickerDialog } from "./components/MediaPickerDialog";
 import * as ui from "./components/ui";
 import { ResizeHandle } from "./components/ResizeHandle";
@@ -10,12 +12,13 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import { updateCheck, openPath, openUrl } from "./lib/ffmpeg";
 import { FileListProvider, useFileList } from "./lib/fileListContext";
-import { isAudioVisualPath, isVideoPath } from "./lib/mediaExtensions";
+import { isAudioVisualPath, isVideoPath, isVisualMediaPath } from "./lib/mediaExtensions";
+import { isMattingSupportedPath } from "./lib/matting";
 import { ColumnLayoutProvider, useColumnLayout } from "./lib/columnLayoutContext";
 import { PresetStoreProvider } from "./components/presetSystem";
 import {
   IconAlpha, IconCheckShield, IconClip, IconClose, IconCopy, IconEncode,
-  IconExport, IconFolder, IconGif, IconList, IconMix, IconSettings, IconShot, IconUpdate, IconWebp,
+  IconExport, IconFolder, IconGif, IconList, IconMatting, IconMix, IconSettings, IconShot, IconUpdate, IconUpscale, IconWebp,
 } from "./components/icons";
 import { AppThemeProvider, useAppTheme } from "./lib/AppThemeProvider";
 import { normalizeThemeAccent } from "./lib/themeAccent";
@@ -41,35 +44,22 @@ type TabDef = {
   acceptsFile?: (path: string) => boolean;
 };
 
-const NAV_GROUPS: { label: string; items: TabDef[] }[] = [
-  {
-    label: "批量",
-    items: [
-      { key: "encode", label: "转码", desc: "按预设参数批量转码，自动避开同名文件", icon: <IconEncode size={20} />, Comp: EncodeTab, acceptsFile: isAudioVisualPath },
-      { key: "mix", label: "混音", desc: "EBU R128 响度标准化与动态压缩", icon: <IconMix size={20} />, Comp: MixTab, acceptsFile: isAudioVisualPath },
-      { key: "check", label: "检测", desc: "校验分辨率、帧率、黑帧等规格", icon: <IconCheckShield size={20} />, Comp: CheckTab, acceptsFile: isVideoPath },
-    ],
-  },
-  {
-    label: "工具",
-    items: [
-      { key: "alpha", label: "透明通道", desc: "上半 RGB + 下半 Alpha → ProRes 4444", icon: <IconAlpha size={20} />, Comp: AlphaTab, acceptsFile: isVideoPath },
-      { key: "shot", label: "截图", desc: "按时间点与裁剪区域导出图片", icon: <IconShot size={20} />, Comp: ScreenshotTab, acceptsFile: isVideoPath },
-      { key: "sequence", label: "序列帧", desc: "按时间范围导出 JPEG、PNG 等图片序列", icon: <IconCopy size={20} />, Comp: () => <ExportTab format="sequence" />, acceptsFile: isVideoPath },
-      { key: "clip", label: "截取", desc: "按时间范围导出 MOV / MP4 片段", icon: <IconClip size={20} />, Comp: () => <ExportTab format="clip" />, acceptsFile: isVideoPath },
-      { key: "gif", label: "GIF", desc: "将片段导出为 GIF 动图", icon: <IconGif size={20} />, Comp: () => <ExportTab format="gif" />, acceptsFile: isVideoPath },
-      { key: "webp", label: "WebP", desc: "将片段导出为 WebP 动图", icon: <IconWebp size={20} />, Comp: () => <ExportTab format="webp" />, acceptsFile: isVideoPath },
-    ],
-  },
-  {
-    label: "DIT",
-    items: [
-      { key: "dit-backup", label: "备份", desc: "多目标素材备份、移动与 MD5 完整性校验", icon: <IconFolder size={20} />, Comp: DitBackupTab },
-      { key: "dit-workflow", label: "流程", desc: "串行编排备份、转码、混音与检测", icon: <IconList size={20} />, Comp: DitWorkflowTab },
-    ],
-  },
+// 无分类扁平导航顺序（严格按视频创作者使用逻辑排布，13 项在 1360×820 一屏免滚展示）
+const TABS: TabDef[] = [
+  { key: "encode", label: "转码", desc: "按预设参数批量转码，自动避开同名文件", icon: <IconEncode size={20} />, Comp: EncodeTab, acceptsFile: isAudioVisualPath },
+  { key: "clip", label: "截取", desc: "按时间范围导出 MOV / MP4 片段", icon: <IconClip size={20} />, Comp: () => <ExportTab format="clip" />, acceptsFile: isVideoPath },
+  { key: "shot", label: "截图", desc: "按时间点与裁剪区域导出图片", icon: <IconShot size={20} />, Comp: ScreenshotTab, acceptsFile: isVideoPath },
+  { key: "sequence", label: "序列帧", desc: "按时间范围导出 JPEG、PNG 等图片序列", icon: <IconCopy size={20} />, Comp: () => <ExportTab format="sequence" />, acceptsFile: isVideoPath },
+  { key: "gif", label: "GIF", desc: "将片段导出为 GIF 动图", icon: <IconGif size={20} />, Comp: () => <ExportTab format="gif" />, acceptsFile: isVideoPath },
+  { key: "webp", label: "WebP", desc: "将片段导出为 WebP 动图", icon: <IconWebp size={20} />, Comp: () => <ExportTab format="webp" />, acceptsFile: isVideoPath },
+  { key: "upscale", label: "超分", desc: "Windows 图片与视频 2× 超分辨率增强，保留原件", icon: <IconUpscale size={20} />, Comp: UpscaleTab, acceptsFile: isVisualMediaPath },
+  { key: "matting", label: "抠图", desc: "本地 DirectML 人像与通用主体去背景，支持透明与拆解输出", icon: <IconMatting size={20} />, Comp: MattingTab, acceptsFile: isMattingSupportedPath },
+  { key: "alpha", label: "透明通道", desc: "双向合成透明视频与拆解 RGB / Alpha（独立双视频或四方向拼接）", icon: <IconAlpha size={20} />, Comp: AlphaTab, acceptsFile: isVideoPath },
+  { key: "mix", label: "混音", desc: "EBU R128 响度标准化与动态压缩", icon: <IconMix size={20} />, Comp: MixTab, acceptsFile: isAudioVisualPath },
+  { key: "check", label: "检测", desc: "校验分辨率、帧率、黑帧等规格", icon: <IconCheckShield size={20} />, Comp: CheckTab, acceptsFile: isVideoPath },
+  { key: "dit-backup", label: "备份", desc: "多目标素材备份、移动与 MD5 完整性校验", icon: <IconFolder size={20} />, Comp: DitBackupTab },
+  { key: "dit-workflow", label: "流程", desc: "串行编排备份、转码、混音与检测", icon: <IconList size={20} />, Comp: DitWorkflowTab },
 ];
-const TABS: TabDef[] = NAV_GROUPS.flatMap((g) => g.items);
 
 const AGENT_TASK_TAB: Record<AgentTaskSnapshot['function'], string> = {
   encode: 'encode',
@@ -768,25 +758,18 @@ function AppShell() {
           </span>
         </button>
         <div className="se-rail-nav" ref={railNavRef}>
-          {NAV_GROUPS.map((g) => (
-            <div className="se-rail-group" key={g.label}>
-              <div className="se-rail-group-label">{g.label}</div>
-              {g.items.map((t) => {
-                const i = TABS.indexOf(t);
-                return (
-                  <button
-                    key={t.key}
-                    className={`se-rail-item${i === tab ? " active" : ""}`}
-                    onClick={() => switchTab(i)}
-                    title={`${t.label} — ${t.desc}`}
-                    disabled={task.running}
-                  >
-                    {t.icon}
-                    <span className="se-rail-label">{t.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+          {TABS.map((t, i) => (
+            <button
+              key={t.key}
+              type="button"
+              className={`se-rail-item${i === tab ? " active" : ""}`}
+              onClick={() => switchTab(i)}
+              title={`${t.label} — ${t.desc}`}
+              disabled={task.running}
+            >
+              {t.icon}
+              <span className="se-rail-label">{t.label}</span>
+            </button>
           ))}
         </div>
         <div className="se-rail-foot">

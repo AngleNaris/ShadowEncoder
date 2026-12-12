@@ -5,13 +5,32 @@ import * as ui from './ui';
 import { ResizeHandle } from './ResizeHandle';
 import VideoPlayer, { VideoPlayerHandle, CropRectResult } from './VideoPlayer';
 import {
-  getVideoInfo, remapCrop, composeAlpha, screenshotFrame, exportGif, exportWebp, exportImageSequence, exportSegment,
+  getVideoInfo, remapCrop, screenshotFrame, exportGif, exportWebp, exportImageSequence, exportSegment,
   transcode, mixAudio, checkVideos, subscribeProgress, subscribeLog, mediaPreviewUrl, cancelFfmpeg,
   formatTime, parseTime, openOutputDirectory,
   normalizeTaskLogEvent,
   type VideoInfo, type CropRect, type MediaDimensions, type GifCompression, type TaskLogEvent,
 } from '../lib/ffmpeg';
 import { PresetManager, PresetManageDialog, usePresets, type Preset, type PresetBuilderCtx, CROP_ASPECT_OPTIONS, GIF_COMPRESSION_OPTIONS, IMAGE_SEQUENCE_FORMAT_OPTIONS, aspectToRatio, parseCustomRatioParts, linkAspectHeight, linkAspectWidth } from './presetSystem';
+import { AlphaEncodingSelect, AlphaLayoutPicker, SegmentedSwitch } from './AlphaControls';
+import {
+  ALPHA_BACKGROUND_OPTIONS,
+  DEFAULT_ALPHA_CAPABILITIES,
+  coerceAlphaRange,
+  composeAlphaVideo,
+  computeAlphaOutputDimensions,
+  decomposeAlphaVideo,
+  formatSelectionKey,
+  getAlphaCapabilities,
+  resolveAlphaEncodingSelection,
+  type AlphaAudioPolicy,
+  type AlphaBackground,
+  type AlphaCapabilities,
+  type AlphaDecomposeMode,
+  type AlphaDirection,
+  type AlphaLayout,
+  type AlphaRange,
+} from '../lib/alpha';
 import {
   DEFAULT_OUTPUT_FORM,
   DEFAULT_ENCODE_NAME_TEMPLATE,
@@ -1951,6 +1970,10 @@ export function ProcessButtons({
   onOpenOutput,
   disabled = false,
   disabledTitle,
+  selectedDisabled = false,
+  allDisabled = false,
+  selectedTitle,
+  allTitle,
 }: {
   running: boolean;
   selectedCount: number;
@@ -1961,14 +1984,20 @@ export function ProcessButtons({
   onOpenOutput?: () => void | Promise<void>;
   disabled?: boolean;
   disabledTitle?: string;
+  selectedDisabled?: boolean;
+  allDisabled?: boolean;
+  selectedTitle?: string;
+  allTitle?: string;
 }) {
+  const isSelectedDisabled = running || disabled || selectedDisabled || selectedCount === 0;
+  const isAllDisabled = running || disabled || allDisabled || totalCount === 0;
   return (
     <div className="se-process-btns">
       <ui.Button
         primary
         className="se-process-main"
-        disabled={running || disabled || selectedCount === 0}
-        title={disabled ? disabledTitle : undefined}
+        disabled={isSelectedDisabled}
+        title={disabled ? disabledTitle : (selectedDisabled ? selectedTitle : undefined)}
         onClick={onSelected}
         icon={<IconPlaySelected size={15} />}
       >
@@ -1977,8 +2006,8 @@ export function ProcessButtons({
       <ui.Button
         primary
         className="se-process-main"
-        disabled={running || disabled || totalCount === 0}
-        title={disabled ? disabledTitle : undefined}
+        disabled={isAllDisabled}
+        title={disabled ? disabledTitle : (allDisabled ? allTitle : undefined)}
         onClick={onAll}
         icon={<IconPlayAll size={15} />}
       >
@@ -2613,24 +2642,138 @@ export function CheckTab() {
   );
 }
 
-/* ========================= 合成透明通道 ========================= */
+/* ========================= 透明通道（双向合成 / 拆解） ========================= */
+
+const ALPHA_SPLIT_AUDIO_OPTIONS: ui.ComboBoxOption[] = [
+  { label: '仅保留在 RGB 视频', value: 'rgb', tags: ['推荐'] },
+  { label: 'RGB 与 Alpha 均保留', value: 'both' },
+  { label: '移除音轨', value: 'mute' },
+];
+
+const ALPHA_STACK_AUDIO_OPTIONS: ui.ComboBoxOption[] = [
+  { label: '保留原片音轨', value: 'keep', tags: ['推荐'] },
+  { label: '移除音轨', value: 'mute' },
+];
 
 export function AlphaTab() {
   const fl = useFileList();
   const t = useTaskRunner();
+  const { presets: encodePresets } = usePresets('encode');
   const [resultView, setResultView] = useResultView(t.running);
   const { output, presetName, setOutputField, applyOutput } = useOutputFormState();
+
+  const [capabilities, setCapabilities] = useState<AlphaCapabilities>(DEFAULT_ALPHA_CAPABILITIES);
+  const [direction, setDirection] = useState<AlphaDirection>('compose');
+
+  // 合成模式参数（保持旧默认值向后兼容）
+  const [composeLayout, setComposeLayout] = useState<AlphaLayout>('rgb_top');
+  const [composeEncoding, setComposeEncoding] = useState<string>(formatSelectionKey('prores4444'));
   const [fpsOriginal, setFpsOriginal] = useState(true);
   const [fps, setFps] = useState(25.0);
+
+  // 拆解模式参数（拼接默认上黑白 Alpha · 下 RGB）
+  const [decomposeMode, setDecomposeMode] = useState<AlphaDecomposeMode>('split');
+  const [decomposeLayout, setDecomposeLayout] = useState<AlphaLayout>('alpha_top');
+  const [decomposeBackground, setDecomposeBackground] = useState<AlphaBackground>('black');
+  const [decomposeSplitAudio, setDecomposeSplitAudio] = useState<'rgb' | 'both' | 'mute'>('rgb');
+  const [decomposeStackAudio, setDecomposeStackAudio] = useState<'keep' | 'mute'>('keep');
+  const [decomposeRange, setDecomposeRange] = useState<AlphaRange>('tv');
+  const [decomposeEncoding, setDecomposeEncoding] = useState<string>(formatSelectionKey('h264'));
+  const [decomposeMaskEncoding, setDecomposeMaskEncoding] = useState<string>('follow');
+
   const media = useActiveMedia(fl.activePath, true);
 
+  useEffect(() => {
+    let disposed = false;
+    void getAlphaCapabilities().then((caps) => {
+      if (!disposed && caps?.compose?.length && caps?.decompose?.length) {
+        setCapabilities(caps);
+      }
+    });
+    return () => { disposed = true; };
+  }, []);
+
+  const resolvedCompose = resolveAlphaEncodingSelection(
+    composeEncoding,
+    'compose',
+    capabilities,
+    encodePresets,
+  );
+  const resolvedDecompose = resolveAlphaEncodingSelection(
+    decomposeEncoding,
+    'decompose',
+    capabilities,
+    encodePresets,
+  );
+  const resolvedMask = decomposeMaskEncoding === 'follow'
+    ? resolvedDecompose
+    : resolveAlphaEncodingSelection(decomposeMaskEncoding, 'decompose', capabilities, encodePresets);
+  const effectiveDecomposeRange = coerceAlphaRange(decomposeRange, resolvedDecompose.effectiveFormat);
+
+  const activeInfo = media.info;
+  const activeLayout = direction === 'compose' ? composeLayout : decomposeLayout;
+  const outputDims = activeInfo
+    ? computeAlphaOutputDimensions(activeInfo.width, activeInfo.height, direction, decomposeMode, activeLayout)
+    : null;
+  const decomposeMissingAlpha = Boolean(
+    direction === 'decompose' && activeInfo && !activeInfo.has_alpha,
+  );
+  const composeOddSplit = Boolean(
+    direction === 'compose' && activeInfo && outputDims === null,
+  );
+
+  const outputPreviewExtension = direction === 'compose'
+    ? resolvedCompose.effectiveFormat.container
+    : resolvedDecompose.effectiveFormat.container;
+  const outputPreviewSuffix = direction === 'compose'
+    ? '_alpha'
+    : (decomposeMode === 'stack' ? '_packed' : '_rgb');
+
   const applyAlpha = (params: any, nextPresetName = '') => {
+    if (params.direction === 'compose' || params.direction === 'decompose') {
+      setDirection(params.direction);
+    }
+    if (params.composeLayout) setComposeLayout(params.composeLayout);
+    if (typeof params.composeEncoding === 'string' && params.composeEncoding) {
+      setComposeEncoding(params.composeEncoding);
+    }
     if (params.fpsOriginal != null) setFpsOriginal(params.fpsOriginal);
     if (params.fps != null) setFps(params.fps);
+    if (params.decomposeMode === 'split' || params.decomposeMode === 'stack') {
+      setDecomposeMode(params.decomposeMode);
+    }
+    if (params.decomposeLayout) setDecomposeLayout(params.decomposeLayout);
+    if (params.decomposeBackground) setDecomposeBackground(params.decomposeBackground);
+    if (params.decomposeSplitAudio) setDecomposeSplitAudio(params.decomposeSplitAudio);
+    if (params.decomposeStackAudio) setDecomposeStackAudio(params.decomposeStackAudio);
+    if (params.decomposeRange === 'tv' || params.decomposeRange === 'pc') {
+      setDecomposeRange(params.decomposeRange);
+    }
+    if (typeof params.decomposeEncoding === 'string' && params.decomposeEncoding) {
+      setDecomposeEncoding(params.decomposeEncoding);
+    }
+    if (typeof params.decomposeMaskEncoding === 'string' && params.decomposeMaskEncoding) {
+      setDecomposeMaskEncoding(params.decomposeMaskEncoding);
+    }
     applyOutput(params, nextPresetName);
   };
 
   const runBatch = (targets: string[]) => {
+    const snapDirection = direction;
+    const snapComposeLayout = composeLayout;
+    const snapCompose = resolvedCompose;
+    const snapFps = fpsOriginal ? null : fps;
+    const snapDecomposeMode = decomposeMode;
+    const snapDecomposeLayout = decomposeLayout;
+    const snapBackground = decomposeBackground;
+    const snapAudio: AlphaAudioPolicy = decomposeMode === 'stack' ? decomposeStackAudio : decomposeSplitAudio;
+    const snapRange = effectiveDecomposeRange;
+    const snapDecompose = resolvedDecompose;
+    const snapMaskFollow = decomposeMaskEncoding === 'follow';
+    const snapMask = resolvedMask;
+    const outputSettings = toOutputSettings(output, presetName);
+    const stageLabel = snapDirection === 'compose' ? '合成' : '拆解';
+
     t.start(async () => {
       const files = await resolveTaskMediaFiles(fl.resolveLeafPaths, targets, isVideoPath, t.appendLog);
       if (t.isCancelled() || files.length === 0) return;
@@ -2640,27 +2783,63 @@ export function AlphaTab() {
       for (let i = 0; i < files.length; i++) {
         if (t.isCancelled()) break;
         const input = files[i];
-        t.appendLog(fileLogEvent('file_start', input, i, files.length, 'normal', '等待合成'));
-        t.setDetail(`(${i + 1}/${files.length}) ${input.split(/[/\\]/).pop()}`);
+        t.appendLog(fileLogEvent('file_start', input, i, files.length, 'normal', `等待${stageLabel}`));
+        t.setDetail(`(${i + 1}/${files.length}) ${stageLabel} · ${input.split(/[/\\]/).pop()}`);
         t.setProgress(Math.round((i / files.length) * 100));
         try {
-          const outputPath = await composeAlpha(input, fpsOriginal ? null : fps, toOutputSettings(output, presetName));
-          ok++;
-          t.setPass(ok);
-          outputs.push(outputPath);
-          t.appendLog(`[PASS] ${outputPath}`);
-          t.appendLog(fileLogEvent('file_end', input, i, files.length, 'pass', '合成完成'));
+          if (snapDirection === 'compose') {
+            const outputPath = await composeAlphaVideo({
+              input,
+              fps: snapFps,
+              outputOptions: outputSettings,
+              layout: snapComposeLayout,
+              format: snapCompose.formatId,
+              preset: snapCompose.presetPayload,
+            });
+            ok++;
+            t.setPass(ok);
+            outputs.push(outputPath);
+            t.appendLog(`[PASS] ${outputPath}`);
+            t.appendLog(fileLogEvent('file_end', input, i, files.length, 'pass', '合成完成'));
+          } else {
+            const info = await getVideoInfo(input).catch(() => null);
+            if (t.isCancelled()) break;
+            if (info && !info.has_alpha) {
+              throw new Error(`输入视频不含透明通道（${info.pix_fmt || '无 Alpha'}），已跳过拆解`);
+            }
+            const paths = await decomposeAlphaVideo({
+              input,
+              outputOptions: outputSettings,
+              options: {
+                mode: snapDecomposeMode,
+                layout: snapDecomposeMode === 'stack' ? snapDecomposeLayout : undefined,
+                background: snapBackground,
+                audio: snapAudio,
+                range: snapRange,
+                format: snapDecompose.formatId,
+                preset: snapDecompose.presetPayload,
+                maskFormat: snapDecomposeMode === 'split' && !snapMaskFollow ? snapMask.formatId : undefined,
+                maskPreset: snapDecomposeMode === 'split' && !snapMaskFollow ? snapMask.presetPayload : undefined,
+              },
+            });
+            ok++;
+            t.setPass(ok);
+            outputs.push(...paths);
+            for (const p of paths) t.appendLog(`[PASS] ${p}`);
+            t.appendLog(fileLogEvent('file_end', input, i, files.length, 'pass', `拆解完成 (${paths.length} 文件)`));
+          }
         } catch (e: any) {
+          if (t.isCancelled()) break;
           bad++;
           t.setFail(bad);
           t.appendLog(`[FAIL] ${input}: ${e?.message || e}`);
-          t.appendLog(fileLogEvent('file_end', input, i, files.length, 'fail', '合成失败'));
+          t.appendLog(fileLogEvent('file_end', input, i, files.length, 'fail', `${stageLabel}失败`));
         }
         if (t.isCancelled()) break;
       }
       if (!t.isCancelled()) t.setProgress(100);
       t.setOutputPaths(outputs);
-      if (bad > 0 && ok === 0) throw new Error(`全部失败 (${bad})`);
+      if (bad > 0 && ok === 0 && !t.isCancelled()) throw new Error(`全部失败 (${bad})`);
     });
   };
 
@@ -2679,33 +2858,71 @@ export function AlphaTab() {
       isVideoPath,
       t.appendLog,
     );
-    if (files.length === 0) return { outputPaths: [], detail: '没有需要合成的受支持视频文件' };
+    if (files.length === 0) return { outputPaths: [], detail: '没有需要处理的受支持视频文件' };
     let succeeded = 0;
     let failed = 0;
     const outputs: string[] = [];
+    const agentDirection: AlphaDirection = params.direction === 'decompose' ? 'decompose' : 'compose';
     for (let index = 0; index < files.length; index += 1) {
       if (t.isCancelled()) break;
       const input = files[index];
-      t.appendLog(fileLogEvent('file_start', input, index, files.length, 'normal', '等待合成'));
+      t.appendLog(fileLogEvent('file_start', input, index, files.length, 'normal', agentDirection === 'compose' ? '等待合成' : '等待拆解'));
       t.setDetail(`(${index + 1}/${files.length}) ${input.split(/[/\\]/).pop()}`);
       t.setProgress(Math.round((index / files.length) * 100));
       try {
-        const outputPath = await composeAlpha(
-          input,
-          params.fpsOriginal !== false ? null : (params.fps ?? 25),
-          { ...toOutputSettings(params, preset.name), uniqueName: true },
-        );
-        succeeded += 1;
-        outputs.push(outputPath);
-        t.setPass(succeeded);
-        t.appendLog(`[PASS] ${outputPath}`);
-        t.appendLog(fileLogEvent('file_end', input, index, files.length, 'pass', '合成完成'));
+        if (agentDirection === 'decompose') {
+          const resolvedEnc = resolveAlphaEncodingSelection(
+            String(params.decomposeEncoding || formatSelectionKey('h264')),
+            'decompose',
+            capabilities,
+            encodePresets,
+          );
+          const mode: AlphaDecomposeMode = params.decomposeMode === 'stack' ? 'stack' : 'split';
+          const paths = await decomposeAlphaVideo({
+            input,
+            outputOptions: { ...toOutputSettings(params, preset.name), uniqueName: true },
+            options: {
+              mode,
+              layout: mode === 'stack' ? (params.decomposeLayout || 'alpha_top') : undefined,
+              background: params.decomposeBackground || 'black',
+              audio: mode === 'stack' ? (params.decomposeStackAudio || 'keep') : (params.decomposeSplitAudio || 'rgb'),
+              range: coerceAlphaRange(params.decomposeRange === 'pc' ? 'pc' : 'tv', resolvedEnc.effectiveFormat),
+              format: resolvedEnc.formatId,
+              preset: resolvedEnc.presetPayload,
+            },
+          });
+          succeeded += 1;
+          outputs.push(...paths);
+          t.setPass(succeeded);
+          for (const p of paths) t.appendLog(`[PASS] ${p}`);
+          t.appendLog(fileLogEvent('file_end', input, index, files.length, 'pass', '拆解完成'));
+        } else {
+          const resolvedEnc = resolveAlphaEncodingSelection(
+            String(params.composeEncoding || formatSelectionKey('prores4444')),
+            'compose',
+            capabilities,
+            encodePresets,
+          );
+          const outputPath = await composeAlphaVideo({
+            input,
+            fps: params.fpsOriginal !== false ? null : (params.fps ?? 25),
+            outputOptions: { ...toOutputSettings(params, preset.name), uniqueName: true },
+            layout: params.composeLayout || 'rgb_top',
+            format: resolvedEnc.formatId,
+            preset: resolvedEnc.presetPayload,
+          });
+          succeeded += 1;
+          outputs.push(outputPath);
+          t.setPass(succeeded);
+          t.appendLog(`[PASS] ${outputPath}`);
+          t.appendLog(fileLogEvent('file_end', input, index, files.length, 'pass', '合成完成'));
+        }
       } catch (error: any) {
         if (t.isCancelled()) break;
         failed += 1;
         t.setFail(failed);
         t.appendLog(`[FAIL] ${input}: ${String(error?.message || error)}`);
-        t.appendLog(fileLogEvent('file_end', input, index, files.length, 'fail', '合成失败'));
+        t.appendLog(fileLogEvent('file_end', input, index, files.length, 'fail', '处理失败'));
       }
     }
     t.setOutputPaths(t.isCancelled() ? [] : outputs);
@@ -2716,6 +2933,8 @@ export function AlphaTab() {
       detail: `透明通道完成 ${succeeded}，失败 ${failed}`,
     };
   })), [
+    capabilities,
+    encodePresets,
     fl.resolveLeafPaths,
     t.appendLog,
     t.isCancelled,
@@ -2727,25 +2946,239 @@ export function AlphaTab() {
     t.start,
   ]);
 
+  const currentPresetParams = {
+    direction,
+    composeLayout,
+    composeEncoding,
+    fpsOriginal,
+    fps,
+    decomposeMode,
+    decomposeLayout,
+    decomposeBackground,
+    decomposeSplitAudio,
+    decomposeStackAudio,
+    decomposeRange: effectiveDecomposeRange,
+    decomposeEncoding,
+    decomposeMaskEncoding,
+    ...output,
+  };
+
   return (
     <ToolWorkspace
       taskFailure={t.error ? { message: t.error, logs: t.logs, onClose: t.clearError } : undefined}
       params={
         <>
+          <div className="se-alpha-mode-bar">
+            <SegmentedSwitch
+              ariaLabel="透明通道工作模式"
+              value={direction}
+              disabled={t.running}
+              onChange={setDirection}
+              options={[
+                { value: 'compose', label: '合成透明视频' },
+                { value: 'decompose', label: '拆解透明视频' },
+              ]}
+            />
+          </div>
+
           <PresetManager
             type="alpha"
             onApply={applyAlpha}
-            initialValues={{ fpsOriginal, fps, ...output }}
-            currentParams={{ fpsOriginal, fps, ...output }}
+            initialValues={currentPresetParams}
+            currentParams={currentPresetParams}
           />
-          <ui.ParamGroup title="帧率设置">
-            <ui.Radio checked={fpsOriginal} onToggle={() => setFpsOriginal(true)}>保持原始帧率</ui.Radio>
-            <div className="se-btn-row">
-              <ui.Radio checked={!fpsOriginal} onToggle={() => setFpsOriginal(false)}>自定义帧率</ui.Radio>
-              <ui.NumberField value={fps} min={1} max={120} step={0.1} disabled={isPresetUiFieldDisabled('alpha', 'fps', { fpsOriginal })} onChange={setFps} width={110} />
-            </div>
-          </ui.ParamGroup>
-          <OutputLocationGroup value={output} presetName={presetName} extension="mov" defaultSuffix="_合成" onChange={setOutputField} disabled={t.running} />
+
+          {activeInfo && (
+            <ui.VideoInfo>
+              {activeInfo.width}×{activeInfo.height}
+              {outputDims ? ` → ${outputDims.width}×${outputDims.height}` : ''}
+              {' · '}
+              {activeInfo.fps.toFixed(2)}fps · {formatTime(activeInfo.duration)}
+              {activeInfo.has_alpha ? ` · 含透明通道 (${activeInfo.pix_fmt})` : ` · 无透明通道 (${activeInfo.pix_fmt || '未知'})`}
+            </ui.VideoInfo>
+          )}
+
+          {decomposeMissingAlpha && (
+            <ui.WarnLabel>
+              当前预览视频不含透明通道（{activeInfo?.pix_fmt || '不透明'}），拆解模式仅支持带 Alpha 的视频素材。
+            </ui.WarnLabel>
+          )}
+          {composeOddSplit && (
+            <ui.WarnLabel>
+              当前视频拼接轴长度为奇数，无法等分为两幅画面。
+            </ui.WarnLabel>
+          )}
+
+          {direction === 'compose' ? (
+            <>
+              <ui.ParamGroup title="输入拼接布局">
+                <AlphaLayoutPicker
+                  order="compose"
+                  ariaLabel="合成输入拼接布局"
+                  value={composeLayout}
+                  disabled={t.running}
+                  onChange={setComposeLayout}
+                />
+              </ui.ParamGroup>
+
+              <ui.ParamGroup title="输出编码">
+                <ui.FieldGrid tight>
+                  <ui.FieldLabel>编码格式</ui.FieldLabel>
+                  <AlphaEncodingSelect
+                    kind="compose"
+                    value={composeEncoding}
+                    capabilities={capabilities}
+                    disabled={t.running}
+                    onChange={setComposeEncoding}
+                  />
+                </ui.FieldGrid>
+                <ui.HintLabel>
+                  输出 {resolvedCompose.effectiveFormat.container.toUpperCase()} · {resolvedCompose.effectiveFormat.pixelFormat}
+                  {resolvedCompose.presetName ? `（复用转码预设：${resolvedCompose.presetName}）` : ''}
+                </ui.HintLabel>
+              </ui.ParamGroup>
+
+              <ui.ParamGroup title="帧率设置">
+                <ui.Radio checked={fpsOriginal} onToggle={() => setFpsOriginal(true)}>保持原始帧率</ui.Radio>
+                <div className="se-btn-row">
+                  <ui.Radio checked={!fpsOriginal} onToggle={() => setFpsOriginal(false)}>自定义帧率</ui.Radio>
+                  <ui.NumberField value={fps} min={1} max={120} step={0.1} disabled={isPresetUiFieldDisabled('alpha', 'fps', { fpsOriginal })} onChange={setFps} width={110} />
+                </div>
+              </ui.ParamGroup>
+            </>
+          ) : (
+            <>
+              <ui.ParamGroup title="拆解模式">
+                <SegmentedSwitch
+                  ariaLabel="拆解输出形态"
+                  value={decomposeMode}
+                  disabled={t.running}
+                  onChange={setDecomposeMode}
+                  options={[
+                    { value: 'split', label: '2 个独立视频' },
+                    { value: 'stack', label: '1 个拼接视频' },
+                  ]}
+                />
+                {decomposeMode === 'stack' && (
+                  <div className="se-alpha-subblock">
+                    <ui.FieldLabel>拼接方向</ui.FieldLabel>
+                    <AlphaLayoutPicker
+                      order="decompose"
+                      ariaLabel="拆解拼接方向"
+                      value={decomposeLayout}
+                      disabled={t.running}
+                      onChange={setDecomposeLayout}
+                    />
+                  </div>
+                )}
+              </ui.ParamGroup>
+
+              <ui.ParamGroup title="画面与音轨">
+                <ui.FieldGrid tight>
+                  <ui.FieldLabel>RGB 底色</ui.FieldLabel>
+                  <ui.ComboBox
+                    value={decomposeBackground}
+                    options={ALPHA_BACKGROUND_OPTIONS.map((item) => ({
+                      label: item.label,
+                      value: item.value,
+                      description: item.hint,
+                    }))}
+                    disabled={t.running}
+                    onChange={(next) => setDecomposeBackground(next as AlphaBackground)}
+                  />
+                  <ui.FieldLabel>音轨策略</ui.FieldLabel>
+                  {decomposeMode === 'split' ? (
+                    <ui.ComboBox
+                      value={decomposeSplitAudio}
+                      options={ALPHA_SPLIT_AUDIO_OPTIONS}
+                      disabled={t.running}
+                      onChange={(next) => setDecomposeSplitAudio(next as 'rgb' | 'both' | 'mute')}
+                    />
+                  ) : (
+                    <ui.ComboBox
+                      value={decomposeStackAudio}
+                      options={ALPHA_STACK_AUDIO_OPTIONS}
+                      disabled={t.running}
+                      onChange={(next) => setDecomposeStackAudio(next as 'keep' | 'mute')}
+                    />
+                  )}
+                </ui.FieldGrid>
+              </ui.ParamGroup>
+
+              <ui.ParamGroup title="输出编码">
+                <ui.FieldGrid tight>
+                  <ui.FieldLabel>{decomposeMode === 'split' ? 'RGB 编码' : '拼接编码'}</ui.FieldLabel>
+                  <AlphaEncodingSelect
+                    kind="decompose"
+                    value={decomposeEncoding}
+                    capabilities={capabilities}
+                    disabled={t.running}
+                    onChange={setDecomposeEncoding}
+                  />
+                  {decomposeMode === 'split' && (
+                    <>
+                      <ui.FieldLabel>Alpha 编码</ui.FieldLabel>
+                      <AlphaEncodingSelect
+                        kind="decompose"
+                        value={decomposeMaskEncoding}
+                        capabilities={capabilities}
+                        allowFollowRgb
+                        disabled={t.running}
+                        onChange={setDecomposeMaskEncoding}
+                      />
+                    </>
+                  )}
+                </ui.FieldGrid>
+
+                {decomposeMode === 'stack' ? (
+                  <div className="se-alpha-subblock">
+                    <div className="se-alpha-inline-head">
+                      <ui.FieldLabel>色彩动态范围</ui.FieldLabel>
+                      <span className="se-alpha-meta-chip">{resolvedDecompose.effectiveFormat.pixelFormat}</span>
+                    </div>
+                    {resolvedDecompose.supportsFullRange ? (
+                      <SegmentedSwitch
+                        compact
+                        ariaLabel="拼接色彩动态范围"
+                        value={effectiveDecomposeRange}
+                        disabled={t.running}
+                        onChange={setDecomposeRange}
+                        options={[
+                          { value: 'tv', label: 'TV 标准 (16–235)' },
+                          { value: 'pc', label: 'PC 满量程 (0–255)' },
+                        ]}
+                      />
+                    ) : (
+                      <ui.HintLabel>
+                        {resolvedDecompose.effectiveFormat.label} 固定输出 TV 范围（{resolvedDecompose.effectiveFormat.pixelFormat}），暂不支持满量程标记。
+                      </ui.HintLabel>
+                    )}
+                  </div>
+                ) : (
+                  <ui.HintLabel>
+                    RGB 输出 TV 范围（{resolvedDecompose.effectiveFormat.pixelFormat}）；Alpha 遮罩
+                    {resolvedMask.supportsFullRange
+                      ? `自动采用 PC 满量程 0–255（${resolvedMask.effectiveFormat.pixelFormat}）`
+                      : `固定 TV 范围（${resolvedMask.effectiveFormat.pixelFormat}）`}。
+                  </ui.HintLabel>
+                )}
+              </ui.ParamGroup>
+            </>
+          )}
+
+          <OutputLocationGroup
+            value={output}
+            presetName={presetName}
+            extension={outputPreviewExtension}
+            defaultSuffix={outputPreviewSuffix}
+            onChange={setOutputField}
+            disabled={t.running}
+          />
+          {direction === 'decompose' && decomposeMode === 'split' && (
+            <ui.HintLabel>
+              同时产出同名黑白遮罩文件（后缀 _alpha.{resolvedMask.effectiveFormat.container}）。
+            </ui.HintLabel>
+          )}
           {media.warn && <ui.WarnLabel>{media.warn}</ui.WarnLabel>}
         </>
       }
