@@ -20,6 +20,7 @@ import {
   IconCheck,
   IconImport,
   IconMatting,
+  IconStop,
   IconUpdate,
 } from './icons';
 import {
@@ -30,6 +31,7 @@ import {
 } from './OutputSettings';
 import { useFileList } from '../lib/fileListContext';
 import {
+  cancelFfmpeg,
   formatTime,
   mediaPreviewUrl,
   previewFrame,
@@ -268,8 +270,12 @@ export function MattingTab() {
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewResult, setPreviewResult] = useState<MattingPreviewResult | null>(null);
   const [previewPath, setPreviewPath] = useState<string>('');
+  const previewTokenRef = useRef(0);
+  const previewCancelledRef = useRef(false);
 
   const activePath = fl.activePath ?? '';
+  const activePathRef = useRef(activePath);
+  activePathRef.current = activePath;
   const activeIsImage = Boolean(activePath && isMattingImagePath(activePath));
   const activeIsVideo = Boolean(activePath && isMattingVideoPath(activePath));
   const activeVideo = useActiveMedia(activeIsVideo ? activePath : null, true);
@@ -277,6 +283,7 @@ export function MattingTab() {
   useEffect(() => {
     currentTimeRef.current = 0;
     if (previewPath !== activePath) {
+      previewTokenRef.current += 1;
       setPreviewResult(null);
       setPreviewError(null);
       setPreviewMode('original');
@@ -294,8 +301,13 @@ export function MattingTab() {
         next.models,
         current,
         userPickedModelRef.current,
-        activePath || null,
+        activePathRef.current || null,
       ));
+      setDevice((current) => {
+        if (current === 'directml' && !next.directmlAvailable) return 'auto';
+        if (current === 'cpu' && !next.cpuFallback) return 'auto';
+        return current;
+      });
       if (next.adapters.length > 0) {
         setAdapterId((cur) => (cur !== null && next.adapters.some((a) => a.id === cur) ? cur : next.adapters[0].id));
       } else {
@@ -307,11 +319,22 @@ export function MattingTab() {
     } finally {
       setStatusLoading(false);
     }
-  }, [activePath]);
+  }, []);
 
   useEffect(() => {
     void refreshStatus();
   }, [refreshStatus]);
+
+  // 仅在用户尚未手动选型时，随当前素材类型（图片/视频）自动匹配推荐模型，不重复探测后端
+  useEffect(() => {
+    if (!status?.models?.length || userPickedModelRef.current) return;
+    setModelId((current) => resolveMattingModelSelection(
+      status.models,
+      current,
+      false,
+      activePath || null,
+    ));
+  }, [activePath, status]);
 
   const models: readonly MattingModelEntry[] = status?.models?.length ? status.models : FALLBACK_MATTING_MODELS;
   const selectedModel = useMemo(
@@ -380,12 +403,13 @@ export function MattingTab() {
   }), [downloadingModel, models]);
 
   const installSelectedModel = (entry: MattingModelEntry) => {
-    if (t.running || statusLoading || !runtimeReady) return;
+    if (t.running || previewLoading || statusLoading || !runtimeReady) return;
     setResultView('logs');
     void t.start(async () => {
       setDownloadingModel(entry.id);
       const label = MATTING_MODEL_META[entry.id]?.title ?? entry.name;
       const unlisten = await subscribeMattingProgress((event) => {
+        if (t.isCancelled()) return;
         if (event.phase !== 'download' || event.model !== entry.id) return;
         if (typeof event.percent === 'number' && Number.isFinite(event.percent)) {
           t.setProgress(Math.round(event.percent));
@@ -412,10 +436,19 @@ export function MattingTab() {
     });
   };
 
+  const cancelPreviewFrame = () => {
+    if (!previewLoading) return;
+    previewCancelledRef.current = true;
+    void cancelFfmpeg().catch(() => {});
+  };
+
   const runPreviewFrame = async () => {
     if (!activePath || !isMattingSupportedPath(activePath) || !selectedModel || !modelReady || previewLoading || t.running) {
       return;
     }
+    const requestPath = activePath;
+    const token = ++previewTokenRef.current;
+    previewCancelledRef.current = false;
     const timeSec = activeIsVideo
       ? Math.max(0, playerRef.current?.getCurrentTime() ?? currentTimeRef.current ?? 0)
       : 0;
@@ -423,7 +456,7 @@ export function MattingTab() {
     setPreviewError(null);
     try {
       const result = await mattingPreviewFrame({
-        input: activePath,
+        input: requestPath,
         timeSec,
         model: selectedModel.id,
         options: {
@@ -434,13 +467,20 @@ export function MattingTab() {
           mask: true,
         },
       });
+      if (token !== previewTokenRef.current || activePathRef.current !== requestPath) return;
       setPreviewResult(result);
-      setPreviewPath(activePath);
+      setPreviewPath(requestPath);
       setPreviewMode('rgba');
     } catch (error: any) {
-      setPreviewError(String(error?.message || error || '当前帧试抠失败'));
+      if (token !== previewTokenRef.current || previewCancelledRef.current) return;
+      const message = String(error?.message || error || '当前帧试抠失败');
+      if (message.includes('已取消')) return;
+      setPreviewError(message);
     } finally {
-      setPreviewLoading(false);
+      if (token === previewTokenRef.current) {
+        previewCancelledRef.current = false;
+        setPreviewLoading(false);
+      }
     }
   };
 
@@ -480,6 +520,7 @@ export function MattingTab() {
       let activeFileName = '';
 
       const unlisten = await subscribeMattingProgress((event) => {
+        if (t.isCancelled()) return;
         if (event.phase === 'download') return;
         const pct = typeof event.percent === 'number' && Number.isFinite(event.percent)
           ? Math.max(0, Math.min(100, event.percent))
@@ -571,13 +612,14 @@ export function MattingTab() {
   };
 
   const disabledReason = useMemo(() => {
+    if (previewLoading) return '正在执行当前帧试抠，请稍候或先取消试抠';
     if (statusLoading) return '正在检测抠图运行环境...';
     if (statusError) return statusError;
     if (!runtimeReady) return status?.reason || '缺少本地 ONNX Runtime DirectML 运行时';
     if (!selectedModel) return '请先选择抠图模型';
     if (!selectedModel.ready) return `请先下载所选模型 ${selectedMeta?.title ?? selectedModel.name}`;
     return undefined;
-  }, [modelReady, runtimeReady, selectedMeta?.title, selectedModel, status?.reason, statusError, statusLoading]);
+  }, [modelReady, previewLoading, runtimeReady, selectedMeta?.title, selectedModel, status?.reason, statusError, statusLoading]);
 
   const envTone = statusLoading
     ? 'running'
@@ -592,7 +634,7 @@ export function MattingTab() {
       ? '未就绪'
       : status?.directmlAvailable
         ? 'DirectML'
-        : 'CPU 回退';
+        : 'CPU 模式';
 
   const hasPreviewImage = Boolean(previewResult && previewPath === activePath);
   const showNativeVideo = activeIsVideo && (previewMode === 'original' || !hasPreviewImage);
@@ -631,14 +673,14 @@ export function MattingTab() {
                   <span className="se-upscale-env-val" title={status?.gpu || ''}>
                     {statusLoading && !status
                       ? '正在检测...'
-                      : (status?.gpu || (status?.cpuFallback ? '无可用 DirectML GPU（使用 CPU）' : '未检测到设备'))}
+                      : (status?.gpu || (status?.cpuFallback ? '未检测到支持 DirectML 的显卡（使用 CPU）' : '未检测到设备'))}
                   </span>
-                  <ui.FieldLabel>执行后端</ui.FieldLabel>
+                  <ui.FieldLabel>推理方式</ui.FieldLabel>
                   <SegmentedSwitch
                     compact
-                    ariaLabel="抠图推理后端"
+                    ariaLabel="抠图推理方式"
                     value={device}
-                    disabled={t.running || !runtimeReady}
+                    disabled={t.running || previewLoading || !runtimeReady}
                     onChange={setDevice}
                     options={[
                       { value: 'auto', label: '自动' },
@@ -705,7 +747,7 @@ export function MattingTab() {
                     {selectedModel.ready ? (
                       <span className="se-upscale-text-ready">
                         <IconCheck size={13} />
-                        模型已就绪（本地 SHA-256 校验）
+                        模型已就绪
                       </span>
                     ) : (
                       <>
@@ -716,7 +758,7 @@ export function MattingTab() {
                         </span>
                         <ui.Button
                           icon={<IconImport size={14} />}
-                          disabled={t.running || statusLoading || !runtimeReady}
+                          disabled={t.running || previewLoading || statusLoading || !runtimeReady}
                           onClick={() => installSelectedModel(selectedModel)}
                         >
                           {downloadingModel === selectedModel.id ? '下载中...' : '下载模型'}
@@ -727,20 +769,24 @@ export function MattingTab() {
                 </div>
               )}
 
-              {selectedMeta?.supportsDownsample && (
+              {(selectedMeta?.supportsDownsample || selectedMeta?.supportsTemporal) && (
                 <div className="se-upscale-rect-box">
-                  <ui.FieldGrid tight>
-                    <ui.FieldLabel>降采样倍率</ui.FieldLabel>
-                    <ui.ComboBox
-                      value={downsampleChoice}
-                      options={DOWNSAMPLE_OPTIONS}
-                      disabled={t.running}
-                      onChange={(next) => setDownsampleChoice(String(next))}
-                    />
-                  </ui.FieldGrid>
-                  <ui.Checkbox checked={temporal} disabled={t.running} onChange={setTemporal}>
-                    启用 RVM 视频时序一致性
-                  </ui.Checkbox>
+                  {selectedMeta?.supportsDownsample && (
+                    <ui.FieldGrid tight>
+                      <ui.FieldLabel>降采样倍率</ui.FieldLabel>
+                      <ui.ComboBox
+                        value={downsampleChoice}
+                        options={DOWNSAMPLE_OPTIONS}
+                        disabled={t.running || previewLoading}
+                        onChange={(next) => setDownsampleChoice(String(next))}
+                      />
+                    </ui.FieldGrid>
+                  )}
+                  {selectedMeta?.supportsTemporal && (
+                    <ui.Checkbox checked={temporal} disabled={t.running || previewLoading} onChange={setTemporal}>
+                      启用视频帧间时序平滑
+                    </ui.Checkbox>
+                  )}
                 </div>
               )}
             </div>
@@ -754,7 +800,7 @@ export function MattingTab() {
               </ui.Checkbox>
 
               <div className="se-upscale-rect-box">
-                <div className="se-matting-subhead">视频输出（衔接透明通道管线）</div>
+                <div className="se-matting-subhead">视频输出</div>
                 <SegmentedSwitch
                   compact
                   ariaLabel="抠图视频输出形态"
@@ -899,7 +945,7 @@ export function MattingTab() {
           onAll={() => runBatch(fl.allPaths)}
           onStop={t.cancel}
           onOpenOutput={t.outputPaths.length > 0 ? t.openOutputs : undefined}
-          disabled={!modelReady || statusLoading}
+          disabled={!modelReady || statusLoading || previewLoading}
           disabledTitle={disabledReason}
         />
       }
@@ -947,15 +993,26 @@ export function MattingTab() {
                     },
                   ]}
                 />
-                <ui.Button
-                  primary
-                  icon={<IconMatting size={14} />}
-                  disabled={!canPreviewFrame}
-                  title={disabledReason || (!activePath ? '请先在左侧选择图片或视频' : '在当前时间点执行单帧试抠预览')}
-                  onClick={() => { void runPreviewFrame(); }}
-                >
-                  {previewLoading ? '试抠中...' : '当前帧试抠'}
-                </ui.Button>
+                {previewLoading ? (
+                  <ui.Button
+                    className="se-btn-danger"
+                    icon={<IconStop size={14} />}
+                    title="停止当前帧试抠"
+                    onClick={cancelPreviewFrame}
+                  >
+                    取消试抠
+                  </ui.Button>
+                ) : (
+                  <ui.Button
+                    primary
+                    icon={<IconMatting size={14} />}
+                    disabled={!canPreviewFrame}
+                    title={disabledReason || (!activePath ? '请先在左侧选择图片或视频' : '在当前时间点执行单帧试抠预览')}
+                    onClick={() => { void runPreviewFrame(); }}
+                  >
+                    当前帧试抠
+                  </ui.Button>
+                )}
               </div>
 
               {previewError && (
@@ -995,9 +1052,9 @@ export function MattingTab() {
                       </span>
                       <span
                         className="se-matting-metrics"
-                        title={previewResult.metrics.fallbackReason || formatMattingMetricsSummary(previewResult.metrics)}
+                        title={previewResult.metrics.fallbackReason || formatMattingMetricsSummary(previewResult.metrics, { includeNodes: false })}
                       >
-                        {formatMattingMetricsSummary(previewResult.metrics, { includeAdapter: false })}
+                        {formatMattingMetricsSummary(previewResult.metrics, { includeAdapter: false, includeNodes: false })}
                       </span>
                     </div>
                   </div>

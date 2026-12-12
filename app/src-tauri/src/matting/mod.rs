@@ -158,7 +158,7 @@ pub(super) async fn matting_status(window: tauri::Window) -> Result<Value> {
         let directml=matches!(availability,Ok(true));
         let reason=match availability {
             Ok(true) => None,
-            Ok(false) => Some("当前 ORT 运行时未提供 DirectML，推理可使用 CPU".into()),
+            Ok(false) => Some("当前推理运行时未启用 DirectML 加速，将使用 CPU 模式".into()),
             Err(reason) => Some(reason),
         };
         Ok(json!({"directmlAvailable": directml, "gpu":engine::gpu_name(), "adapters":engine::adapters(), "cpuFallback":engine::runtime_path().is_some(),

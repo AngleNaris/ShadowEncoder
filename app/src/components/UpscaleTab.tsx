@@ -95,6 +95,10 @@ function formatGpuLabel(raw: string): string {
     .replace(/^cuda:\d+\s+/i, '')
     .replace(/\s*:\s*cudaMalloc\w*$/i, '')
     .replace(/\s*:\s*native$/i, '')
+    .replace(/,\s*(\d+(?:\.\d+)?)\s*MiB\b/gi, (_, mib) => {
+      const gib = Number(mib) / 1024;
+      return Number.isFinite(gib) && gib > 0 ? ` · ${gib.toFixed(1)} GiB` : '';
+    })
     .trim();
   return cleaned || raw;
 }
@@ -682,8 +686,9 @@ export function UpscaleTab() {
       selectedImageModel: selectedImageModelInfo,
       selectedVideoModel: selectedVideoModelInfo,
       targetPaths: fl.selectedPaths,
+      autoText,
     }),
-    [fl.selectedPaths, selectedImageModelInfo, selectedVideoModelInfo, status, statusError, statusLoading],
+    [autoText, fl.selectedPaths, selectedImageModelInfo, selectedVideoModelInfo, status, statusError, statusLoading],
   );
   const allReadiness = useMemo(
     () => evaluateUpscaleTargetReadiness({
@@ -693,8 +698,9 @@ export function UpscaleTab() {
       selectedImageModel: selectedImageModelInfo,
       selectedVideoModel: selectedVideoModelInfo,
       targetPaths: fl.allPaths,
+      autoText,
     }),
-    [fl.allPaths, selectedImageModelInfo, selectedVideoModelInfo, status, statusError, statusLoading],
+    [autoText, fl.allPaths, selectedImageModelInfo, selectedVideoModelInfo, status, statusError, statusLoading],
   );
 
   const installModel = (modelId: string, label: string, kind?: UpscaleModelKind) => {
@@ -710,6 +716,7 @@ export function UpscaleTab() {
     void t.start(async () => {
       setDownloadingModel(modelId);
       const unlisten = await subscribeUpscaleProgress((event) => {
+        if (t.isCancelled()) return;
         if (event.operation !== 'download' || event.model !== modelId) return;
         if (typeof event.percent === 'number' && Number.isFinite(event.percent)) {
           t.setProgress(Math.round(event.percent));
@@ -796,6 +803,7 @@ export function UpscaleTab() {
       let activePrefix = '';
 
       const unlisten = await subscribeUpscaleProgress((event) => {
+        if (t.isCancelled()) return;
         if (event.operation !== 'run') return;
         const pct = typeof event.percent === 'number' && Number.isFinite(event.percent)
           ? Math.max(0, Math.min(100, event.percent))

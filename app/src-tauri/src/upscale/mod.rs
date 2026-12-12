@@ -57,7 +57,7 @@ fn worker(mut request: Value, window: Option<&tauri::Window>) -> Result<Value, S
         .map(|w| Active::start(w, token.clone()))
         .transpose()?;
     std::fs::write(&script, include_bytes!("worker.py"))
-        .map_err(|e| format!("无法写入超分临时 worker：{e}"))?;
+        .map_err(|e| format!("无法准备超分临时脚本：{e}"))?;
     request["cancel"] = json!(token);
     request["stream"] = json!(window.is_some());
     request["catalog"] = serde_json::from_str(include_str!("models.json")).unwrap();
@@ -96,7 +96,7 @@ fn worker(mut request: Value, window: Option<&tauri::Window>) -> Result<Value, S
         let _ = child.wait();
         let stderr = errors.join().unwrap_or_default();
         return Err(format!(
-            "超分 worker 启动失败：{error} {}",
+            "超分处理进程启动失败：{error} {}",
             String::from_utf8_lossy(&stderr).trim()
         ));
     }
@@ -143,10 +143,10 @@ fn worker(mut request: Value, window: Option<&tauri::Window>) -> Result<Value, S
         } else if token.exists() {
             "已取消".into()
         } else {
-            format!("超分 worker 异常退出：{status}")
+            format!("超分处理进程异常退出：{status}")
         });
     }
-    let result = result.ok_or("超分 worker 未返回可识别的结果")?;
+    let result = result.ok_or("超分处理未返回有效结果")?;
     if let Some(window) = window {
         emit(window, &request, &mut json!({"phase":"complete"}), 100.0);
     }

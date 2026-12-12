@@ -422,13 +422,41 @@ fn video(args: &mut Vec<String>, f: Format, p: Option<&Preset>) {
             p.bufsize,
         );
         if matches!(f.video_codec, "libx264" | "libx265") {
-            if !p.speed_preset.is_empty() && p.speed_preset != "auto" {
+            if matches!(
+                p.speed_preset.as_str(),
+                "ultrafast"
+                    | "superfast"
+                    | "veryfast"
+                    | "faster"
+                    | "fast"
+                    | "medium"
+                    | "slow"
+                    | "slower"
+                    | "veryslow"
+                    | "placebo"
+            ) {
                 add(args, &["-preset", &p.speed_preset]);
             }
-            if !matches!(p.tune.as_str(), "" | "none" | "auto") {
+            if matches!(
+                p.tune.as_str(),
+                "film"
+                    | "animation"
+                    | "grain"
+                    | "stillimage"
+                    | "fastdecode"
+                    | "zerolatency"
+                    | "psnr"
+                    | "ssim"
+            ) {
                 add(args, &["-tune", &p.tune]);
             }
-            if !matches!(p.video_level.as_str(), "" | "auto") {
+            if !p.video_level.is_empty()
+                && p.video_level.len() <= 6
+                && p.video_level.as_bytes()[0].is_ascii_digit()
+                && p.video_level
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b == b'.')
+            {
                 add(args, &["-level:v", &p.video_level]);
             }
             if matches!(
@@ -851,9 +879,12 @@ pub(super) async fn decompose_alpha(
     output_options: Option<OutputOptions>,
     window: tauri::Window,
 ) -> Result<Vec<String>, String> {
+    let _batch = super::MediaBatch::start(window.label())?;
     super::run_blocking(move || {
         super::ensure_video_input(&input)?;
+        super::MediaBatch::check(window.label())?;
         let src = source(&input)?;
+        super::MediaBatch::check(window.label())?;
         if !src.alpha {
             return Err("输入视频没有透明通道；请先选择带 Alpha 的视频".into());
         }
@@ -1241,5 +1272,30 @@ mod tests {
             false,
         );
         assert!(!a.join(" ").contains("overlay"));
+    }
+
+    #[test]
+    fn preset_cli_options_reject_malformed_or_flag_like_values() {
+        let mut safe_args = Vec::new();
+        let valid = Preset {
+            speed_preset: "slow".into(),
+            tune: "film".into(),
+            video_level: "4.1".into(),
+            ..Default::default()
+        };
+        video(&mut safe_args, DECOMPOSE[0], Some(&valid));
+        assert!(safe_args.windows(2).any(|w| w == ["-preset", "slow"]));
+        assert!(safe_args.windows(2).any(|w| w == ["-tune", "film"]));
+        assert!(safe_args.windows(2).any(|w| w == ["-level:v", "4.1"]));
+
+        let mut bad_args = Vec::new();
+        let invalid = Preset {
+            speed_preset: "-i".into(),
+            tune: "-filter_complex".into(),
+            video_level: "-y".into(),
+            ..Default::default()
+        };
+        video(&mut bad_args, DECOMPOSE[0], Some(&invalid));
+        assert!(!bad_args.iter().any(|a| a == "-preset" || a == "-tune" || a == "-level:v"));
     }
 }

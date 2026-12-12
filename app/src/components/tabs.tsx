@@ -2877,6 +2877,10 @@ export function AlphaTab() {
             capabilities,
             encodePresets,
           );
+          const maskChoice = String(params.decomposeMaskEncoding || 'follow');
+          const resolvedMaskEnc = maskChoice === 'follow'
+            ? resolvedEnc
+            : resolveAlphaEncodingSelection(maskChoice, 'decompose', capabilities, encodePresets);
           const mode: AlphaDecomposeMode = params.decomposeMode === 'stack' ? 'stack' : 'split';
           const paths = await decomposeAlphaVideo({
             input,
@@ -2889,6 +2893,8 @@ export function AlphaTab() {
               range: coerceAlphaRange(params.decomposeRange === 'pc' ? 'pc' : 'tv', resolvedEnc.effectiveFormat),
               format: resolvedEnc.formatId,
               preset: resolvedEnc.presetPayload,
+              maskFormat: mode === 'split' && maskChoice !== 'follow' ? resolvedMaskEnc.formatId : undefined,
+              maskPreset: mode === 'split' && maskChoice !== 'follow' ? resolvedMaskEnc.presetPayload : undefined,
             },
           });
           succeeded += 1;

@@ -139,8 +139,8 @@ export const MATTING_MODEL_META: Record<string, MattingModelPresentation> = {
     tier: 'portrait_video',
     tierLabel: '人像视频主力',
     title: 'RVM ResNet50',
-    summary: '人像视频首选，自带时序隐状态、边缘连贯不闪烁',
-    supportsTemporal: true,
+    summary: '人像视频首选，自带帧间连贯优化，边缘稳定不闪烁',
+    supportsTemporal: false,
     supportsDownsample: true,
     recommendedFor: 'video',
   },
@@ -150,7 +150,7 @@ export const MATTING_MODEL_META: Record<string, MattingModelPresentation> = {
     tierLabel: '人像视频主力',
     title: 'RVM MobileNetV3',
     summary: '极速轻量人像视频模型（~14 MB），高帧率批处理省显存',
-    supportsTemporal: true,
+    supportsTemporal: false,
     supportsDownsample: true,
     recommendedFor: 'video',
   },
@@ -160,7 +160,7 @@ export const MATTING_MODEL_META: Record<string, MattingModelPresentation> = {
     tierLabel: '通用主体（图/视频）',
     title: 'BEN2 Base',
     summary: '静态图片与任意主体（商品 / 插画 / 动物 / 道具）通用抠图',
-    supportsTemporal: false,
+    supportsTemporal: true,
     supportsDownsample: false,
     recommendedFor: 'both',
   },
@@ -170,7 +170,7 @@ export const MATTING_MODEL_META: Record<string, MattingModelPresentation> = {
     tierLabel: '半透明高精选装',
     title: 'BiRefNet Matting',
     summary: '发丝、婚纱、烟雾与半透明玻璃等精细 Alpha 边缘选装',
-    supportsTemporal: false,
+    supportsTemporal: true,
     supportsDownsample: false,
     recommendedFor: 'fine',
   },
@@ -231,10 +231,11 @@ export function resolveMattingModelSelection(
 
 export function formatMattingMetricsSummary(
   metrics: MattingMetrics | null | undefined,
-  options?: { includeAdapter?: boolean },
+  options?: { includeAdapter?: boolean; includeNodes?: boolean },
 ): string {
   if (!metrics) return '';
   const includeAdapter = options?.includeAdapter ?? true;
+  const includeNodes = options?.includeNodes ?? true;
   const totalNodes = metrics.dmlNodes + metrics.cpuNodes;
   const backendLabel = metrics.backend === 'directml'
     ? (metrics.cpuNodes > 0 && metrics.dmlNodes > 0 ? 'DirectML + CPU 混合' : 'DirectML GPU')
@@ -247,7 +248,7 @@ export function formatMattingMetricsSummary(
   if (includeAdapter && metrics.adapter) parts.push(metrics.adapter);
   const ms = metrics.meanWarmInferenceMs ?? metrics.meanInferenceMs;
   if (Number.isFinite(ms) && ms > 0) parts.push(`${ms.toFixed(1)} ms`);
-  if (totalNodes > 0) parts.push(`DML ${metrics.dmlNodes}/${totalNodes}`);
+  if (includeNodes && totalNodes > 0) parts.push(`DML ${metrics.dmlNodes}/${totalNodes}`);
   return parts.join(' · ');
 }
 

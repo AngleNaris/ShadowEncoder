@@ -11,6 +11,7 @@
   --font: "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif;
   --font-mono: "Cascadia Mono", Consolas, "PingFang SC", "Microsoft YaHei UI", monospace;
   --rail-w: 68px;
+  accent-color: var(--primary);
 }
 
 :root,
@@ -1902,7 +1903,6 @@ button.se-result-view-tab:hover:not(:disabled) {
 /* 底部操作区：与标题分离的固定底栏，按钮整宽 */
 .se-preset-foot { display: flex; flex-direction: row; gap: 8px; align-items: stretch; }
 .se-preset-foot > button { flex: 1 1 0; min-width: 0; justify-content: center; }
-.se-preset-foot > .se-btn-new { flex: 1.9 1 0; }
 
 /* 拖放文件列表 */
 .se-filelist {
@@ -3633,7 +3633,7 @@ html.se-modal-layer-pending .se-dialog-backdrop {
 
 /* ═══════════ Windows 超分工作页 ═══════════ */
 .se-upscale-env-aside {
-  --se-upscale-head-box: 22px;
+  --se-upscale-head-box: 24px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -3855,7 +3855,7 @@ button.is-toggle-active:hover:not(:disabled) {
 .se-segmented.is-compact .se-segmented-btn {
   min-height: 26px;
   padding: 0 7px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .se-segmented-btn:last-child {
   border-right: 0;
@@ -3946,7 +3946,7 @@ button.is-toggle-active:hover:not(:disabled) {
 }
 .se-alpha-layout-label {
   min-width: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
@@ -3954,13 +3954,13 @@ button.is-toggle-active:hover:not(:disabled) {
 }
 .se-alpha-diagram {
   flex: none;
-  width: 34px;
+  width: 38px;
   height: 22px;
   display: grid;
   border: 1px solid var(--border-strong);
   background: var(--bg);
   font-family: var(--font-mono);
-  font-size: 7px;
+  font-size: 7.5px;
   font-weight: 700;
   letter-spacing: -0.02em;
   line-height: 1;
@@ -4002,7 +4002,7 @@ button.is-toggle-active:hover:not(:disabled) {
   gap: 8px;
 }
 .se-matting-model-tier {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--primary-bright);
 }
@@ -4101,7 +4101,7 @@ button.is-toggle-active:hover:not(:disabled) {
   flex: 1 1 auto;
   min-width: 0;
   text-align: right;
-  font-size: 11.5px;
+  font-size: 12px;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--primary-bright);

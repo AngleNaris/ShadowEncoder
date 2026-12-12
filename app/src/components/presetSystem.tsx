@@ -31,6 +31,11 @@ import {
   type SharedPresetUiType,
 } from '../lib/presetUiRules';
 import {
+  ALPHA_BACKGROUND_OPTIONS,
+  ALPHA_LAYOUT_OPTIONS,
+  DEFAULT_ALPHA_CAPABILITIES,
+} from '../lib/alpha';
+import {
   normalizeWorkflowDefinition,
 } from '../lib/workflow';
 import { workflowDefinitionNodeCounts } from '../lib/workflowGraph';
@@ -569,6 +574,7 @@ export function PresetManageDialog({
 }) {
   useModalLayerRegistration(!closing);
   const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const [importErr, setImportErr] = useState<string | null>(null);
@@ -579,6 +585,10 @@ export function PresetManageDialog({
 
   useEffect(() => {
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusables = dialogRef.current?.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+    );
+    focusables?.[0]?.focus();
     return () => {
       previousFocusRef.current?.focus();
     };
@@ -586,10 +596,31 @@ export function PresetManageDialog({
 
   useEffect(() => {
     if (closing) return undefined;
+    const focusableSelector = 'button:not(:disabled):not([tabindex="-1"]), input:not(:disabled):not([type="hidden"]):not([tabindex="-1"]):not([aria-hidden="true"]), select:not(:disabled):not([tabindex="-1"]), textarea:not(:disabled):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"]):not([aria-hidden="true"])';
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !actionsMenu) {
         event.preventDefault();
         onClose();
+        return;
+      }
+      if (event.key === 'Tab' && !actionsMenu && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(focusableSelector),
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (!active || !dialogRef.current.contains(active)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        } else if (event.shiftKey && active === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -644,6 +675,7 @@ export function PresetManageDialog({
   return createPortal(
     <div className={`se-dialog-backdrop${closing ? ' is-closing' : ''}`} onClick={onClose}>
       <div
+        ref={dialogRef}
         className={`se-dialog se-preset-dialog${compact ? ' se-preset-dialog--compact' : ''}${scrollEditor ? ' se-preset-dialog--scroll-edit' : ''}${closing ? ' is-closing' : ''}`}
         role="dialog"
         aria-modal="true"
@@ -788,8 +820,32 @@ function GenericPresetBuilder({ type, ctx, initial }: {
       ? requested
       : '';
   };
+  const alphaExtraKeys = [
+    'direction',
+    'composeLayout',
+    'composeEncoding',
+    'decomposeMode',
+    'decomposeLayout',
+    'decomposeBackground',
+    'decomposeSplitAudio',
+    'decomposeStackAudio',
+    'decomposeRange',
+    'decomposeEncoding',
+    'decomposeMaskEncoding',
+  ] as const;
+  const pickAlphaExtras = (source?: Record<string, any>) => {
+    if (type !== 'alpha' || !source) return {};
+    const extras: Record<string, any> = {};
+    for (const key of alphaExtraKeys) {
+      if (source[key] !== undefined) extras[key] = source[key];
+    }
+    return extras;
+  };
   const makeNew = () => {
-    const values = Object.fromEntries(schema.map((d) => [d.key, initial && initial[d.key] !== undefined ? initial[d.key] : d.default]));
+    const values = {
+      ...pickAlphaExtras(initial),
+      ...Object.fromEntries(schema.map((d) => [d.key, initial && initial[d.key] !== undefined ? initial[d.key] : d.default])),
+    };
     if (type === 'segment') values.clipPresetId = normalizeEncodePresetId(values.clipPresetId);
     if (type === 'check') values.refEncPresetId = normalizeEncodePresetId(values.refEncPresetId);
     return values;
@@ -808,7 +864,10 @@ function GenericPresetBuilder({ type, ctx, initial }: {
     const p = ctx.presets.find((x) => x.id === id);
     if (!p) return;
     setEditingId(id);
-    const values = Object.fromEntries(schema.map((d) => [d.key, p.params[d.key] !== undefined ? p.params[d.key] : d.default]));
+    const values = {
+      ...pickAlphaExtras(p.params),
+      ...Object.fromEntries(schema.map((d) => [d.key, p.params[d.key] !== undefined ? p.params[d.key] : d.default])),
+    };
     if (type === 'segment') values.clipPresetId = normalizeEncodePresetId(values.clipPresetId);
     if (type === 'check') values.refEncPresetId = normalizeEncodePresetId(values.refEncPresetId);
     setForm(values);
@@ -1255,6 +1314,50 @@ export function PresetCard({ type, params }: { type: PresetType; params: Record<
       { k: '操作方式', v: p.operation === 'move' ? '移动' : '复制' },
       { k: 'MD5 校验', v: p.verifyMd5 === false ? '关闭' : '开启' },
     ];
+  } else if (type === 'alpha') {
+    const isDecompose = p.direction === 'decompose';
+    const layoutLabel = (value: unknown, fallback: string) => (
+      ALPHA_LAYOUT_OPTIONS.find((item) => item.value === value)?.shortLabel ?? fallback
+    );
+    const formatLabel = (raw: unknown, kind: 'compose' | 'decompose') => {
+      const key = String(raw || '');
+      if (key === 'follow') return '跟随 RGB 编码';
+      if (key.startsWith('preset:')) return '复用转码预设';
+      const id = key.startsWith('fmt:') ? key.slice(4) : key;
+      const list = kind === 'compose' ? DEFAULT_ALPHA_CAPABILITIES.compose : DEFAULT_ALPHA_CAPABILITIES.decompose;
+      return list.find((item) => item.id === id)?.label ?? (id || '—');
+    };
+    if (isDecompose) {
+      const isStack = p.decomposeMode === 'stack';
+      const bgLabel = ALPHA_BACKGROUND_OPTIONS.find((item) => item.value === p.decomposeBackground)?.label ?? '纯黑底';
+      const audioVal = isStack ? p.decomposeStackAudio : p.decomposeSplitAudio;
+      const audioLabel = audioVal === 'mute'
+        ? '移除音轨'
+        : audioVal === 'both'
+          ? 'RGB 与 Alpha 均保留'
+          : audioVal === 'keep'
+            ? '保留原片音轨'
+            : '仅保留在 RGB 视频';
+      rows = [
+        { k: '工作模式', v: '拆解透明视频' },
+        { k: '拆解模式', v: isStack ? '1 个拼接视频' : '2 个独立视频' },
+        ...(isStack ? [{ k: '拼接方向', v: layoutLabel(p.decomposeLayout, '上 A / 下 RGB') }] : []),
+        { k: 'RGB 底色', v: bgLabel },
+        { k: '音轨策略', v: audioLabel },
+        { k: isStack ? '拼接编码' : 'RGB 编码', v: formatLabel(p.decomposeEncoding || 'fmt:h264', 'decompose') },
+        ...(!isStack ? [{ k: 'Alpha 编码', v: formatLabel(p.decomposeMaskEncoding || 'follow', 'decompose') }] : []),
+        ...(isStack ? [{ k: '动态范围', v: p.decomposeRange === 'pc' ? 'PC 满量程 (0–255)' : 'TV 标准 (16–235)' }] : []),
+        { k: '存储位置', v: describeOutputSettings(p) },
+      ];
+    } else {
+      rows = [
+        { k: '工作模式', v: '合成透明视频' },
+        { k: '输入布局', v: layoutLabel(p.composeLayout, '上 RGB / 下 A') },
+        { k: '编码格式', v: formatLabel(p.composeEncoding || 'fmt:prores4444', 'compose') },
+        { k: '输出帧率', v: p.fpsOriginal === false ? `${p.fps ?? 25} fps` : '保持原始帧率' },
+        { k: '存储位置', v: describeOutputSettings(p) },
+      ];
+    }
   } else {
     const isRatioType = type === 'screenshot' || type === 'segment' || type === 'gif' || type === 'webp';
     const schema = PRESET_SCHEMAS[type as Exclude<PresetType, 'encode'>] || [];

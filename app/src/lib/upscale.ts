@@ -101,6 +101,7 @@ export function evaluateUpscaleTargetReadiness(input: {
   selectedImageModel: UpscaleModelStatus | null;
   selectedVideoModel: UpscaleModelStatus | null;
   targetPaths: readonly string[];
+  autoText?: boolean;
 }): { ready: boolean; reason?: string } {
   const {
     status,
@@ -109,6 +110,7 @@ export function evaluateUpscaleTargetReadiness(input: {
     selectedImageModel,
     selectedVideoModel,
     targetPaths,
+    autoText = false,
   } = input;
 
   if (statusLoading) return { ready: false, reason: '正在检测运行环境...' };
@@ -146,6 +148,9 @@ export function evaluateUpscaleTargetReadiness(input: {
       const firstReason = status.models.find((m) => !m.compatible && m.reason)?.reason;
       return { ready: false, reason: firstReason || '请先安装至少一个可用超分模型' };
     }
+  }
+  if (autoText && status.textModel && !status.textModel.ready) {
+    return { ready: false, reason: '请先下载自动文字保护模型，或关闭自动文字保护' };
   }
   return { ready: true };
 }

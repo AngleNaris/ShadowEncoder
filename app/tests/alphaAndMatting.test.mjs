@@ -151,6 +151,28 @@ test('matting.ts 模型自动推荐、体积与指标格式化及扩展名过滤
     }),
     /DirectML GPU · RTX 5060 Ti · 24\.1 ms · DML 400\/400/,
   );
+
+  const uiMetrics = formatMattingMetricsSummary(
+    {
+      backend: 'mixed',
+      dmlNodes: 251,
+      cpuNodes: 9,
+      firstInferenceMs: 50,
+      meanInferenceMs: 28.4,
+      meanWarmInferenceMs: 24.1,
+      meanFrameMs: 26,
+      frames: 1,
+      adapter: 'RTX 5060 Ti',
+      deviceId: 0,
+    },
+    { includeAdapter: false, includeNodes: false },
+  );
+  assert.equal(uiMetrics, 'DirectML + CPU 混合 · 24.1 ms');
+  assert.equal(matting.MATTING_MODEL_META.rvm_resnet50.supportsDownsample, true);
+  assert.equal(matting.MATTING_MODEL_META.rvm_resnet50.supportsTemporal, false);
+  assert.equal(matting.MATTING_MODEL_META.ben2_base.supportsDownsample, false);
+  assert.equal(matting.MATTING_MODEL_META.ben2_base.supportsTemporal, true);
+  assert.equal(matting.MATTING_MODEL_META.birefnet_matting.supportsTemporal, true);
 });
 
 test('upscale.ts 按所选媒体类型严格校验图片/视频模型就绪态', async () => {
@@ -172,6 +194,29 @@ test('upscale.ts 按所选媒体类型严格校验图片/视频模型就绪态',
     selectedImageModel: imgReady,
     selectedVideoModel: vidMissing,
     targetPaths: ['a.png'],
+  }).ready, true);
+
+  // 开启自动文字保护但未安装 OCR 模型时拦截，关闭后放行
+  const statusMissingOcr = { ...status, textModel: { ready: false, state: 'missing' } };
+  const ocrBlocked = evaluateUpscaleTargetReadiness({
+    status: statusMissingOcr,
+    statusLoading: false,
+    statusError: null,
+    selectedImageModel: imgReady,
+    selectedVideoModel: vidMissing,
+    targetPaths: ['a.png'],
+    autoText: true,
+  });
+  assert.equal(ocrBlocked.ready, false);
+  assert.match(ocrBlocked.reason, /文字保护模型/);
+  assert.equal(evaluateUpscaleTargetReadiness({
+    status: statusMissingOcr,
+    statusLoading: false,
+    statusError: null,
+    selectedImageModel: imgReady,
+    selectedVideoModel: vidMissing,
+    targetPaths: ['a.png'],
+    autoText: false,
   }).ready, true);
 
   // 选中视频但视频模型未装时拦截
