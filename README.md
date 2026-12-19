@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/AngleNaris/ShadowEncoder/releases/tag/v2.2.8"><strong>下载 v2.2.8</strong></a>
+  <a href="https://github.com/AngleNaris/ShadowEncoder/releases/tag/v2.3.0"><strong>v2.3.0 发布说明</strong></a>
   &nbsp;·&nbsp;
   <a href="#这是什么">产品能力</a>
   &nbsp;·&nbsp;
@@ -50,27 +50,27 @@ ShadowEncoder 是一个 Windows 桌面应用，把日常做视频时那些零散
 
 ## Windows 本地模型管理
 
-点击左上角应用图标，打开「应用设置 → 模型管理」。Real-ESRGAN、文字检测和抠图共用 ONNX Runtime。已有的抠图运行时和权重可以继续使用。缺少基础环境时点击「安装环境」，下载完成后重启应用。可用时优先使用 DirectML，模型加载或运行失败时可回退 CPU。离线使用前先下载需要的模型。
+点击左上角应用图标，打开「应用设置 → 模型管理」。Real-ESRGAN、文字检测和抠图共用 ONNX Runtime。旧权重可继续使用，运行时由 THE SHADOW Manager 统一安装。缺少基础环境时点击「安装环境」，下载完成后重启应用。可用时优先使用 DirectML，模型加载或运行失败时可回退 CPU。离线使用前先下载需要的模型。
 
-默认目录为 %LOCALAPPDATA%\com.shadowencoder.app\matting-models。更改目录对所有本地模型生效，原文件保留在原处。「恢复默认」会重新采用 SHADOW_MATTING_MODEL_DIR 或默认目录。模型支持下载、取消、重试、校验和确认删除。删除共享的超分模型会同时影响图片和视频。
+新装默认目录为 %LOCALAPPDATA%\THE SHADOW\ShadowEncoder\matting-models，升级保留旧目录引用。更改目录对所有本地模型生效，原文件保留在原处。「恢复默认」使用新装目录。模型支持下载、取消、重试、校验和确认删除。删除共享的超分模型会同时影响图片和视频。
 
 ## Windows 图片与视频超分
 
-图片可选 **Kandinsky ImageSR 2.0、SeedVR2 3B、HYPIR**，视频可选 **FlashVSR+ Turbo、ReCaVSR**。图片和视频可分别选择模型支持的原生倍率，默认 2×。五款模型使用独立 Python / CUDA 环境，无需 ComfyUI。打开「模型管理」查看硬件是否符合要求，按[安装与校验说明](docs/modules/upscale.md)准备对应环境。硬件不足时会显示原因并停用下载、补全。HYPIR 按非商业用途提供，上游许可仍适用。
+正式版提供 Real-ESRGAN 2×。Kandinsky、SeedVR2、HYPIR、FlashVSR+、ReCaVSR 暂停下载和运行，已有文件保留。详见[超分说明](docs/modules/upscale.md)。
 
 在「模型管理」下载 [Real-ESRGAN 2×](https://huggingface.co/SceneWorks/real-esrgan-onnx)（约 64 MiB），或从「超分」页安装。图片与视频共用一份模型。无需 Python、ComfyUI 或单独的 CUDA 环境。旧工作流中的 HYPIR、SeedVR2、ReCaVSR 权重无法直接复用，应用不会删除它们。
 
-图片输出保留透明度的 PNG。视频以 H.264 封装到 MKV，保留原时间戳并复制兼容的音轨、字幕。Real-ESRGAN 逐帧处理，两个视频专用模型使用前后帧。可手绘文字保护区，自动保护需要额外下载 PP-OCRv3（约 2.3 MiB）。输出目录和命名模板与其他功能共用，重名时追加序号。
+图片输出保留透明度的 PNG。视频以 H.264 封装到 MKV，保留原时间戳并复制兼容的音轨、字幕。Real-ESRGAN 逐帧处理。可手绘文字保护区，自动保护需要额外下载 PP-OCRv3（约 2.3 MiB）。输出目录和命名模板与其他功能共用，重名时追加序号。
 
 ## Windows 图片与视频抠图
 
-在「模型管理」或「抠图」页下载权重。兼容 %LOCALAPPDATA%\com.shadowencoder.app\matting-runtime 中的 x64 运行时，以及 SHADOW_MATTING_ORT_DLL 指向的运行时。
+在 Manager 安装 ONNX Runtime DirectML 1.24.3，重启应用，在「模型管理」或「抠图」页下载权重。
 
 人像可使用 RVM MobileNetV3。图片导出透明 PNG，可另存灰度蒙版。视频可选透明、分离或拼接，需无损保留透明度时可选 MKV · FFV1 Alpha。普通 H.264 不含透明通道。详见[超分与抠图实机回归](docs/modules/upscale.md#gpu-回归)。
 
 ## 预设：把一套参数存下来，下次一键套上
 
-几乎每个功能页都接了同一套预设系统——转码、混音、检测、透明通道、截图、序列帧、截取、GIF、WebP、DIT 备份、DIT 流程，一共十一类，各自独立管理。
+几乎每个功能页都接了同一套预设系统——转码、混音、检测、超分、抠图、透明通道、截图、序列帧、截取、GIF、WebP、DIT 备份、DIT 流程，一共十三类，各自独立管理。
 
 - **存的是整套参数**。比如一个转码预设，封装、编码器、CRF、帧率、音频码率、缩放、调优风格这些字段会一起存下来，下次从下拉框选中就全部套用，不用一个个重填。
 - **管理弹窗里能看清每一项**。左边是预设列表（可拖动排序），右边一栏编辑、一栏实时汇总当前选了哪些参数，改哪一项、值是多少一目了然。
@@ -110,30 +110,17 @@ shadowencoder-cli help
 
 完整的能力说明都写在 CLI 里了。没有藏着掖着的批量改动，不会静默覆盖你的东西，也不存在绕过界面的暗门。
 
-## 下载哪个版本
+## 安装或升级到 v2.3.0
 
-| 文件 | 适合谁 |
-| --- | --- |
-| `ShadowEncoder_2.2.8_x64-portable.exe` | 单文件便携版，图省事的话选它——ShadowEncoder、Gifski、FFmpeg、FFprobe、libmpv 和 CLI 全打包在里面了 |
-| `ShadowEncoder_2.2.8_x64-setup.exe` | 常规的 Windows 安装程序 |
-| `ShadowEncoder_2.2.8_x64_en-US.msi` | 走 Windows Installer 部署时用 |
+1. 使用 [THE SHADOW Manager](https://github.com/AngleNaris/shadowsreleases/releases/tag/manager-v0.2.6) 刷新官方目录。Windows x64 正式版仅由 Manager 安装和更新。
+2. 在「运行环境」安装 **FFmpeg 9.0.0** 并选择托管来源。旧绑定若指向 Encoder 2.2.9 的安装目录，请先切换。需要 AI 的用户同时安装 **ONNX Runtime DirectML 1.24.3**。
+3. 在应用页安装或更新 ShadowEncoder，从 Manager 启动。应用内检查更新会读取 Manager 验签后的目录。GitHub Release 的 ZIP 供 Manager 使用。
 
-便携版启动时会把运行时静默解到临时目录，程序退出后自动清理，不会在系统里留下一堆东西。WebView2 用的是 Windows 10/11 自带的系统运行时（Tauri 需要它）。
-
-需要提醒的是，安装包目前**没有签名**——请只从官方 Release 页面下载，并对照 `SHA256SUMS.txt` 校验一下再运行。
+首次启动将 %APPDATA%\com.shadowencoder.app 的预设并入 %APPDATA%\THE SHADOW\ShadowEncoder。旧库保留，合并前两库快照在新目录的 backups 子目录。ID 和修订号保留，冲突规则见[发行说明](docs/releases/v2.3.0.md)。
 
 ## 自己构建
 
-先把这些准备好：Node.js 18+、Rust stable、Visual Studio 2022 Build Tools、FFmpeg 9.0，以及 64 位的 libmpv。将 gyan.dev 的 Windows 64 位 essentials 构建中的 `ffmpeg.exe` 和 `ffprobe.exe` 放进 `ffmpeg/win/`，mpv 开发包放进 `mpv/win/64/`。打包脚本会拒绝非 FFmpeg 9.x 的输入。版本来源、校验值和 AI/DNN 能力边界见 [`docs/ffmpeg.md`](./docs/ffmpeg.md)。
-
-```powershell
-cd app
-npm install
-npm test
-npm run package:portable
-```
-
-`package:portable` 会依次编译 CLI、前端和 Tauri 的 Windows bundle，最后调用 NSIS 打成单文件便携版。第一次跑 Tauri NSIS 构建时它会自己准备 `makensis`；如果你想用自己的那份，设个 `MAKENSIS` 环境变量指过去就行。
+准备 Windows MSVC、Rust、Node、mpv/win/64 开发库、[匹配的 FFmpeg 与 FFprobe](docs/ffmpeg.md)。开发用 app\dev-tauri.bat。干净工作树中在 app 目录执行 npm ci，再在仓库根目录运行 .\scripts\release.ps1。脚本调用 npm run package:manager，自动发现 Manager 安装目录下的 shadow-pack，产物位于 dist-release/v2.3.0/manager。可通过 SHADOW_PACK_EXE 显式指定工具路径。
 
 ## 许可
 
@@ -141,7 +128,7 @@ ShadowEncoder 基于 [AGPL-3.0-or-later](./LICENSE)。需要说明的是：你�
 
 贡献代码请看 [CLA](./CLA.md) 和[贡献指南](./CONTRIBUTING.md)。第三方组件和分发相关的注意事项都整理在 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
 
-## Apple Silicon macOS 本地构建
+## Apple Silicon macOS 本地移植验证（未对外发布）
 
 在原生 arm64 的 Node 22、Rust 和 macOS Command Line Tools 环境中执行：
 

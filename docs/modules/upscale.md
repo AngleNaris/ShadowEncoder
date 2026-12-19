@@ -63,6 +63,9 @@
 <!-- starcode:section goals -->
 # Windows 本地图片和视频超分
 
+> **2.3.0 正式版**仅开放 Real-ESRGAN 2× 和文字保护。先从 Manager 安装 ONNX Runtime DirectML 1.24.3 并重启。超分已接入预设、流程与 CLI。下文五款 CUDA 模型及其倍率、安装脚本、显存门槛只适用于源码调试。正式版不显示这些下载项，旧任务选择这些模型时会提示改用 Real-ESRGAN。
+
+
 点击左上角应用图标进入「应用设置 → 模型管理」，也可以从超分、抠图的「运行环境」标题栏直接进入。左侧导航项固定为 52 像素，窗口较矮时可以滚动。
 
 在「超分模型」中分别选择图片与视频的倍率。混合批次按素材类型使用对应设置。默认 2×，切换到不支持所选倍率的模型时使用 2×。1× 在原尺寸增强细节。尺寸和文件名预览随选择更新。
@@ -98,7 +101,7 @@
 
 每个输入路径仅关联当前会话最近一次成功输出。切换素材后只显示对应结果。重启后清空关联，已导出的文件保留。若输出已移走，可切回原图或原片。
 
-## 选择与安装可选模型
+## 开发版实验模型（仅源码调试）
 
 在 Windows x64 上打开「应用设置 → 模型管理 → 图片超分」或「视频超分」。下载条件按同一张 NVIDIA 显卡检查，算力至少 8.0。下表是应用当前采用的保守限制，不能用于推算任意尺寸的显存峰值。实机结果见[独立超分记录](upscale-standalone.md)。
 
@@ -111,7 +114,7 @@
 | ReCaVSR FlashDecoder | 视频 | 16 GB | 32 GB | 13.0 | 580.00 | 12 GiB |
 
 1. 确认模型所在磁盘至少还有缺失文件大小加 1 GiB。运行环境在系统盘单独安装，另留空间给软件包缓存及输出。系统保留的少量显存按 256 MiB 容差处理。未检测到显卡、驱动不符合或空间不足时，下载和补全不可用。仍可校验或删除已有模型。
-2. 安装 uv，在项目根目录用 PowerShell 运行下列命令之一。第二条可仅保留需要的模型名称。首次安装需要访问 GitHub、PyPI 和 PyTorch。基础环境的「修复环境」仅用于 ONNX。
+2. 安装 uv，在项目根目录用 PowerShell 运行下列命令之一。第二条可仅保留需要的模型名称。首次安装需要访问 GitHub、PyPI 和 PyTorch。基础环境由 Manager 管理。
 
 ```powershell
 ./scripts/install-kandinsky.ps1
@@ -121,7 +124,7 @@
 3. 在模型管理下载，或从「超分」选择对应的模型并下载。若已有部分文件，点击「补全」。校验异常的文件应先移出模型目录再补全，应用不自动覆盖。运行环境安装后点击「重新检测」。已下载与能运行分开显示。HYPIR 仅按[上游非商业条款](https://github.com/XPixelGroup/HYPIR/blob/main/LICENSE)使用，基座遵守 Open RAIL++-M。
 4. 加入图片或视频，分别选择模型和倍率。显存临时不足时关闭其他占用显存的应用或选择 Real-ESRGAN。推理失败会停止该项，不会自动换模型。视频建议先试短片。
 
-## 使用 Kandinsky ImageSR 2.0
+## 开发版使用 Kandinsky ImageSR 2.0
 
 1. Windows x64 需支持 BF16 的 NVIDIA 显卡及兼容 CUDA 12.8 的驱动，建议预留 12 GiB 显存。WORK 已配置。其他开发机安装 uv 后，在仓库根目录的 PowerShell 运行 `./scripts/install-kandinsky.ps1`，检查末尾的 GPU 名称。脚本需要访问 GitHub、PyTorch 和 PyPI，如有需要请在本地设置 HTTPS_PROXY。
 2. 打开「应用设置 → 模型管理 → 图片超分」，下载 Kandinsky ImageSR 2.0（7.54 GiB）。已有[固定快照](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/tree/44f95143faaac940723baba66e82ad01e8f0cba7)可把 model_index.json、transformer/ 和 vae/ 中的两个配置及两个权重按原结构放入模型目录下的 Kandinsky-ImageSR-2.0/，再点「重新检测」「校验」。缺件可补全，损坏文件需移出后再补全。
@@ -151,8 +154,9 @@ Kandinsky 图片任务分别显示运行环境启动、权重加载、分块增�
 <!-- starcode:section models-graphs -->
 ## 共享运行时与模型目录
 
-- 应用本地数据目录为 %LOCALAPPDATA%\com.shadowencoder.app。模型目录依次取用户设置 model-dir.txt、SHADOW_MATTING_MODEL_DIR 和原 matting-models。切换目录不会复制文件。删除共享权重会同时影响依赖它的各个工作页。
-- 运行时依次检查 SHADOW_MATTING_ORT_DLL、ORT_DYLIB_PATH、应用管理的运行时、程序旁的运行时和原 matting-runtime。修复环境写入另一个安装目录，校验后切换 ai-runtime.txt 标记，重启生效。环境变量显式指定的路径仍优先。
+- 正式版设置在 %LOCALAPPDATA%\THE SHADOW\ShadowEncoder，开发版在 %LOCALAPPDATA%\com.shadowencoder.app.dev。优先读取 model-dir.txt，随后是 SHADOW_MATTING_MODEL_DIR 和 matting-models。首次升级沿用旧模型路径，不移动或删除文件。
+- 正式版从 SHADOW_RUNTIMES_MANIFEST 校验托管 onnx-dml 1.24.3 与同目录 DirectML.dll，检查导出的 DLL 路径。模型管理通过 shadow-manager runtime install 或 repair 安装修复，重启生效。不加载旧版 1.20.1 或 Python 环境。
+- CUDA 重新开放前需要托管 CPython 3.13、Torch 2.11.0+cu128 和独立的模型依赖目录，逐模型验证兼容性。2.3.0 不声明 gpu-pytorch，也不会修改其他应用的 Python 环境。
 - 下载使用 Windows 自带 curl.exe，支持 HTTPS_PROXY 或系统手动代理。校验长度和 SHA-256 后发布。RVM ResNet50 沿用上游文件长度与首次本地摘要。列表用文件大小快速检测，手动校验和推理前执行完整校验。
 
 <!-- starcode:section postprocessing-safety -->
@@ -169,7 +173,7 @@ Kandinsky 图片任务分别显示运行环境启动、权重加载、分块增�
 <!-- starcode:section known-issues -->
 ## 已知限制
 
-Real-ESRGAN 对视频逐帧独立增强。五款 CUDA 模型的安装脚本面向源码版，尚未集成进安装包。自动检测使用文字概率图。当前仅桌面端，未提供预设或用户侧超分 CLI。
+Real-ESRGAN 对视频逐帧独立增强。五款 CUDA 模型的安装脚本面向源码版，尚未集成进安装包。自动检测使用文字概率图。可从桌面预设、流程和 Agent CLI 发起超分。
 
 ### GPU 回归
 

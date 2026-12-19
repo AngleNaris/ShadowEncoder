@@ -40,14 +40,12 @@
 <!-- starcode:section runtime-baseline -->
 # FFmpeg 运行时
 
-ShadowEncoder 的 Windows 安装包和便携版都从仓库根目录的 `ffmpeg/win/` 读取 `ffmpeg.exe` 与 `ffprobe.exe`。这两个二进制不提交到 Git；`package:windows` 会在 Tauri 构建前检查它们必须属于 FFmpeg 9.x，便携版脚本还会检查 Tauri 复制到 `target/release/` 的文件。
+Windows 正式版只消费 Manager 的共享 FFmpeg 和 FFprobe。开发和构建探针使用仓库 ffmpeg/win 的同版 9.x 工具，不写入应用 ZIP。Manager 通过 SHADOW_RUNTIME_FFMPEG、SHADOW_RUNTIME_FFPROBE 和 SHADOW_RUNTIMES_MANIFEST 提供绝对路径。自检与实际任务共用版本探测，不回退到系统 PATH。
 
-## 当前打包输入（历史发布基线）
-
-以下记录的是 FFmpeg 9.0 打包基线输入（来自 gyan.dev 的 Windows 64 位 essentials 构建；当前开发机 `ffmpeg/win/` 实际文件状态与打包前替换提醒见 [`PROGRESS.md`](../PROGRESS.md)）：
+## FFmpeg 9.0 输入基线
 
 - 版本：FFmpeg 9.0 essentials build，构建标识为 `9.0-essentials_build-www.gyan.dev`。
-- 下载页：[ffmpeg-release-essentials.zip](https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip)。
+- 下载页：[ffmpeg-release-essentials.zip](https://github.com/GyanD/codexffmpeg/releases/download/9.0/ffmpeg-9.0-essentials_build.zip)。
 - 官方发布页：[FFmpeg Download](https://ffmpeg.org/download.html)。
 - ZIP SHA-256：`e6b54767a6065919048f1a098eb27211ca4e12b4348a05d88777a5855d0b6e71`。
 - `ffmpeg.exe` SHA-256：`227af0691433b703ffc5725e47f7d06eefc34b4a72e7870e73d30e2cda483ecf`。
@@ -91,7 +89,7 @@ Windows [图片与视频超分](./modules/upscale.md) 和抠图共用应用内�
 cd app
 npm test
 cargo test --manifest-path src-tauri/Cargo.toml --bin shadowencoder
-npm run package:portable
+npm run package:manager
 ```
 
-便携版构建完成后，`package:portable` 会执行 `--portable-verify`，确认自解压目录中的 FFmpeg、FFprobe、主程序和 CLI 都能启动。该检查验证运行和主版本；完整转码、GIF、WebP、序列帧和进度回归仍需要使用真实媒体执行。
+Manager 打包执行六项自检和 shadow-pack audit-archive。安装后用 shadow-manager product probe shadowencoder 复核实际启动环境。

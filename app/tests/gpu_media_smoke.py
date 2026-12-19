@@ -39,7 +39,7 @@ def portrait(folder):
 
 def run(folder):
     repo = Path(__file__).resolve().parents[2]
-    tools = repo / "ffmpeg/win"
+    tools = Path(os.environ["SHADOW_RUNTIME_FFMPEG"]).parent if os.environ.get("SHADOW_RUNTIME_FFMPEG") else repo / "ffmpeg/win"
     original, transparent = portrait(folder)
     video = folder / "合成 短片.mp4"
     # Exercise a full temporal prefix, body and partial tail at a small raster.

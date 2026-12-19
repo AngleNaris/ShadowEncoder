@@ -40,6 +40,7 @@ export function verifyFfmpegDirectory(directory, label = 'FFmpeg 输入') {
     results.push({ name, executable, ...result });
   }
 
+  if (results[0].version !== results[1].version) throw new Error('FFmpeg 与 FFprobe 必须来自同一版本');
   for (const result of results) {
     console.log(`[ffmpeg] ${result.line}`);
   }

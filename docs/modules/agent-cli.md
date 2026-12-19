@@ -74,6 +74,7 @@ Agent CLI 使外部 AI Agent 能够安全、透明、可撤回地操作正在运
 <!-- starcode:section ipc-security -->
 ## 2. 本机 IPC 传输与安全边界
 
+- 开发版在 Windows 端点哈希输入追加 |dev，Unix 目录追加 .dev。正式版保留原端点，CLI 与 GUI 需使用相同构建类型。
 - **Windows 端点**：`\\.\pipe\shadowencoder-agent-{fnv1a64(USERDOMAIN\USERNAME|LOCALAPPDATA)}`；通过 `CreateNamedPipeW` 设置 `PIPE_REJECT_REMOTE_CLIENTS` 与仅允许 `SYSTEM` + 当前进程用户 SID 的 SDDL（`D:P(A;;GA;;;SY)(A;;GA;;;{sid})`）。
 - **macOS / Linux 端点**：`$HOME/Library/Application Support/com.shadowencoder.app/agent.sock` 或 `$XDG_DATA_HOME/com.shadowencoder.app/agent.sock`（目录 `0700`，socket `0600`）。
 - **帧与容量约束**：换行分隔 JSON，单条请求或响应严格限制 `<= 1 MiB`；不开放任何 TCP/HTTP 端口。
@@ -136,5 +137,5 @@ Agent CLI 使外部 AI Agent 能够安全、透明、可撤回地操作正在运
 ## 5. 已知缺口与后续演进
 
 - 桌面命令经 `desktop.action` 转给运行中的工作页，使用同一套面板、播放器与任务运行器。此类命令不写 Agent 撤回栈。桌面进程启动后会先等待界面就绪，最多 20 秒，只重发就绪探测。实际命令仅分发一次，发送后最多等待 15 秒接收回执。长任务返回 `accepted` 后用 `desktop status` 查询，`desktop cancel` 停止。超时后先读回状态，禁止盲重试。独立 `task start` 仍由 Rust 持久化快照并通过 `task show` 查询。
-- 预设引用保留原有 ID，跨库导入后需重新绑定缺失引用。`workflow run` 返回触发条件、输入批次、图、关联预设及移动节点。等待未知磁盘时禁止预先授权移动。
+- 预设引用保留原有 ID，跨库合并时同步重映射冲突引用。手动导入流程需同时提供它引用的预设。`workflow run` 返回触发条件、输入批次、图、关联预设及移动节点。等待未知磁盘时禁止预先授权移动。
 - **错误码清单（12 项）**：`APP_NOT_RUNNING`、`PROTOCOL_MISMATCH`、`VALIDATION_ERROR`、`REVISION_CONFLICT`、`UNDO_CONFLICT`、`HISTORY_EMPTY`、`TASK_BUSY`、`DESTRUCTIVE_COMMAND_DENIED`、`OUTPUT_CHANGED`、`PERMISSION_DENIED`、`NOT_FOUND`、`INTERNAL_ERROR`。

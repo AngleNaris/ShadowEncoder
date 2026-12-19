@@ -10,31 +10,29 @@ fn err(e: impl std::fmt::Display) -> String {
 pub fn base() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|v| PathBuf::from(v).join("com.shadowencoder.app"))
 }
-pub fn managed_path() -> Option<PathBuf> {
-    let root = base()?;
-    let slot = std::fs::read_to_string(root.join("ai-runtime.txt")).ok()?;
-    if !matches!(slot.as_str(), "ai-runtime-a" | "ai-runtime-b") {
-        return None;
+
+fn shared_runtime() -> Option<PathBuf> {
+    let entry = crate::runtime_entry("onnx-dml")?;
+    if entry["source"] != "managed" || entry["version"] != "1.24.3" { return None; }
+    let path = PathBuf::from(entry["env"]["SHADOW_RUNTIME_ONNX_DLL"].as_str()?);
+    let dml = path.with_file_name("DirectML.dll");
+    if !path.is_absolute() || !path.is_file() || !dml.is_file() { return None; }
+    for (key, expected) in [("SHADOW_RUNTIME_ONNX_DLL", &path), ("SHADOW_RUNTIME_DIRECTML_DLL", &dml)] {
+        if entry["env"][key].as_str().map(Path::new) != Some(expected.as_path())
+            || std::env::var_os(key).is_some_and(|p| Path::new(&p) != expected) {
+            return None;
+        }
     }
-    Some(root.join(slot).join("onnxruntime.dll"))
+    Some(path)
 }
+
 pub(crate) fn runtime_path() -> Option<PathBuf> {
-    let atom = "onnxruntime.dll";
-    let explicit = ["SHADOW_MATTING_ORT_DLL", "ORT_DYLIB_PATH"]
-        .into_iter()
-        .filter_map(|k| std::env::var_os(k).map(PathBuf::from));
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|p| p.join(atom)));
-    let local = std::env::var_os("LOCALAPPDATA").map(|p| {
-        PathBuf::from(p)
-            .join("com.shadowencoder.app/matting-runtime")
-            .join(atom)
-    });
-    explicit
-        .chain(managed_path())
-        .chain(exe)
-        .chain(local)
+    let shared = shared_runtime();
+    if shared.is_some() || !cfg!(debug_assertions) { return shared; }
+    ["SHADOW_MATTING_ORT_DLL", "ORT_DYLIB_PATH"].into_iter()
+        .filter_map(|key| std::env::var_os(key).map(PathBuf::from))
+        .chain(std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p)
+            .join("com.shadowencoder.app/matting-runtime/onnxruntime.dll")))
         .find(|p| p.is_absolute() && p.is_file())
 }
 
@@ -44,7 +42,7 @@ pub(crate) fn init() -> Result<()> {
     let _lock = LOCK.lock().map_err(err)?;
     if INIT.get().is_none() {
         let path = runtime_path()
-            .ok_or("缺少 ONNX Runtime DirectML x64 运行时，请在「模型管理」中安装")?;
+            .ok_or("请在 Manager 安装 ONNX Runtime DirectML 1.24.3 后重启应用")?;
         let directml = path.with_file_name("DirectML.dll");
         if directml.is_file() {
             use std::os::windows::ffi::OsStrExt;

@@ -20,9 +20,9 @@
 | --- | --- |
 | 产品名称 / ID | `ShadowEncoder` / `com.shadowencoder.app` / Manager Product ID `shadowencoder` |
 | 开源协议 | `AGPL-3.0-or-later`（详见 [LICENSE](./LICENSE) 与 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)） |
-| 最新已打标签版本 | `v2.2.9`（Commit `5196894`，2026-12-03） |
-| 包内声明版本 | `2.2.9`（`app/package.json`、`app/src-tauri/tauri.conf.json`、`app/src-tauri/Cargo.toml` 及 3 个 Agent Crate 保持一致） |
-| 当前工作区状态 | `338ff12` 之上保留未提交的本地 AI 重构，图片新增独立 CUDA 选项。详见 [PROGRESS.md](./PROGRESS.md) |
+| 当前发行基线 | [v2.3.0](docs/releases/v2.3.0.md) |
+| 包内声明版本 | `2.3.0`（`app/package.json`、`app/src-tauri/tauri.conf.json`、`app/src-tauri/Cargo.toml` 及 3 个 Agent Crate 保持一致） |
+| 分发 | 仅 THE SHADOW Manager，Windows x64 |
 
 ---
 
@@ -46,7 +46,7 @@ flowchart LR
   end
 
   subgraph EXT["Local Runtimes & Sidecars"]
-    FF["FFmpeg 9.x & FFprobe 9.x<br/>(Shared Env > Bundled > PATH)"]
+    FF["FFmpeg 9.x & FFprobe 9.x<br/>(Manager)"]
     GS["Gifski 1.34.0<br/>(Statically Linked)"]
     ORT["ONNX Runtime · DirectML / CPU"]
     CUDA["图片和视频独立进程 · Python / CUDA"]
@@ -71,7 +71,7 @@ flowchart LR
 1. **媒体队列与预设权威状态**：SQLite（`shadowencoder-agent.sqlite3`）由 Rust `shadowencoder-agent-core` 托管为唯一写入者；桌面前端通过 Tauri `agent_request` 读写并订阅 `shadowencoder://agent-state-changed` 事件，`shadowencoder-cli` 则通过本机 IPC 通信（其 `watch` 命令基于 `events.after` 轮询拉取事件）。
 2. **音视频执行管线**：Rust 通过 `resolve_media_program` 和 `media_command` 托管 FFmpeg、FFprobe，支持进度事件与 `cancel_ffmpeg` 取消。
 3. **预处理与编码分离管线**：DIT 流程中的自定义 JS 脚本运行在无网络、无 Tauri IPC 的 opaque-origin iframe Worker 沙箱内，仅输出 `{ filterComplex, duration }`（末级标签 `[out]`），由原生白名单校验后直接拼入下游转码节点的同一次 FFmpeg 执行，避免生成中间视频。
-4. **AI 超分辨率管线** 由 Rust 按媒体类型分派，默认 Real-ESRGAN 2×。图片可选 Kandinsky ImageSR 2.0、SeedVR2 3B、HYPIR，视频可选 FlashVSR+ Turbo、ReCaVSR。`ai/cuda.rs` 管理版本和文件，`ai/hardware.rs` 在下载与运行时检查设备。各模型在独立进程内处理画面，Rust 负责 PP-OCRv3、固定区域与图片 Alpha 保护、NUT 时间戳和 PNG/MKV 安全发布。实测范围见[独立超分](docs/modules/upscale-standalone.md)。
+4. **AI 超分辨率管线** 由 Rust 按媒体类型分派，默认 Real-ESRGAN 2×。开发版图片可选 Kandinsky ImageSR 2.0、SeedVR2 3B、HYPIR，视频可选 FlashVSR+ Turbo、ReCaVSR。`ai/cuda.rs` 管理版本和文件，`ai/hardware.rs` 在下载与运行时检查设备。各模型在独立进程内处理画面，Rust 负责 PP-OCRv3、固定区域与图片 Alpha 保护、NUT 时间戳和 PNG/MKV 安全发布。实测范围见[独立超分](docs/modules/upscale-standalone.md)。
 
 ---
 
@@ -82,12 +82,12 @@ flowchart LR
 | `app/src/` | React + TypeScript 前端：主框架 `App.tsx`、12 个工作页组件、统一 UI 控件、预设系统、工作流画布、共享队列与样式令牌 |
 | `app/src-tauri/` | Tauri 2 主程序 Crate（`shadowencoder`）：媒体编解码命令、DIT 备份核心、libmpv 播放/GPU 表面、Agent IPC 服务端、超分桥接与自检探针 |
 | `app/agent-protocol/` | 共享协议 Crate（`shadowencoder-agent-protocol`）：`PROTOCOL_VERSION = 1`、请求/响应/快照结构、错误码、本机端点命名 |
-| `app/agent-core/` | 权威状态服务 Crate（`shadowencoder-agent-core`）：SQLite 持久化、11 类预设/素材/任务 Schema、乐观 revision 锁、20 步冲突感知撤回 |
+| `app/agent-core/` | 权威状态服务 Crate（`shadowencoder-agent-core`）：SQLite 持久化、13 类预设/素材/任务 Schema、乐观 revision 锁、20 步冲突感知撤回 |
 | `app/agent-cli/` | 独立 CLI Sidecar Crate（`shadowencoder-cli`）：无 GUI/libmpv 链接依赖，内嵌完整 Agent Skill Markdown（`resources/shadowencoder-cli-skill.md`） |
 | `app/tests/` | 前端自动化测试套件（当前 25 个 `.test.mjs` 文件，Node 原生 test runner） |
 | `app/scripts/` | 构建与打包脚本：`verify-ffmpeg.mjs`、`stage-agent-cli.mjs`、`package-portable.mjs`、`package-manager.mjs`、`portable.nsi` |
 | `app/workflow-scripts/` | 内置高级自定义流程脚本参考（如 `4k-three-grid.js`） |
-| `scripts/release.ps1` | THE SHADOW 统一双轨发布入口（`standalone` 安装包/便携版 + `manager` Zip64 适配包） |
+| `scripts/release.ps1` | THE SHADOW Manager 发布入口 |
 | `ffmpeg/win/` & `mpv/win/64/` | 本地构建输入目录（不提交二进制到 Git，仅用于本地开发与打包） |
 | `docs/` | 专题文档、模块规格、视觉基线、发行说明（`docs/releases/`）与品牌素材 |
 
@@ -97,11 +97,11 @@ flowchart LR
 
 - **前端**：TypeScript（`package.json` 声明 `^5.5.3`，`package-lock.json` 锁定 `5.9.3`）、React 18.3（声明 `^18.3.1`）、Vite 6.4（声明 `^6.4.3`）、Material UI 9.2（`@mui/material ^9.2.0` + `@emotion/*`）、`@xyflow/react ^12.11.5`、`@tauri-apps/api`（声明 `^2.0.0`，锁定 `2.11.1`）。
 - **桌面壳与后端**：Tauri 2（`protocol-asset`、`custom-protocol`）、Rust Edition 2021、`serde` / `serde_json`、`rusqlite` 0.32（bundled SQLite）、`gifski` 1.34.0（含 `gifsicle`）、`libmpv2` 5 + `libmpv2-sys` 4、`md-5` 0.10、`ureq` 2.12、`rfd` 0.15、`windows-sys` 0.59。
-- **图片超分可选扩展（Windows）**：通过 `scripts/install-kandinsky.ps1` 创建独立 Python 3.13、PyTorch CUDA BF16 和官方 ImageSR 环境。ONNX 轻量档无需 Python，所有推理均无需 ComfyUI。
+- **开发版图片超分实验扩展（Windows）**：通过 `scripts/install-kandinsky.ps1` 创建独立 Python 3.13、PyTorch CUDA BF16 和官方 ImageSR 环境。ONNX 轻量档无需 Python，所有推理均无需 ComfyUI。
 
 ---
 
-## 5. 构建、测试与双轨打包命令
+## 5. 构建、测试与Manager 打包命令
 
 ### 5.1 日常开发与检查
 
@@ -134,25 +134,9 @@ cargo test --manifest-path app/src-tauri/Cargo.toml --bin shadowencoder
 cargo fmt --manifest-path app/src-tauri/Cargo.toml -- --check
 ```
 
-### 5.3 打包与双轨发布（Standalone + THE SHADOW Manager）
+### 5.3 Manager 发布
 
-```powershell
-# 编译并暂存当前平台 shadowencoder-cli sidecar
-cd app && npm run build:cli
-
-# 构建 Windows release 主程序 + NSIS/MSI 安装包（强制验证 FFmpeg 9.x 并启用 custom-protocol）
-cd app && npm run package:windows
-
-# 构建单文件便携版（并自动执行 --portable-verify 自检）
-cd app && npm run package:portable
-
-# 仅构建 THE SHADOW Manager Zip64 适配包（依赖 shadow-pack.exe，自动执行 --shadow-self-test --json）
-cd app && npm run package:manager
-
-# 推荐：统一双轨发布入口（支持 -Target standalone | manager | all，支持 -SkipBuild / -DryRun / -ManagerOutDir）
-.\scripts\release.ps1 -Target all
-.\scripts\release.ps1 -Target manager -DryRun
-```
+在仓库根目录运行 scripts/release.ps1 或在 app 运行 npm run package:manager，生成应用 ZIP、归档报告、shadow-release.json 与 SHA256SUMS.txt。
 
 ### 5.4 内置无头探针命令
 
@@ -160,7 +144,6 @@ cd app && npm run package:manager
 | --- | --- |
 | `ShadowEncoder.exe --shadow-version` | 输出标准 JSON 版本清单（`schemaVersion: 1`, `productId: "shadowencoder"`, `version`） |
 | `ShadowEncoder.exe --shadow-self-test --json` | 校验 `custom-protocol`、FFmpeg 9.x、FFprobe 9.x、`shadowencoder-cli.exe` 存在性、`libmpv-2.dll` `LoadLibraryW` 可装载性，以及标准数据目录 `create_dir_all`（未实际写入探测文件），供 Manager 打包前门禁 |
-| `ShadowEncoder_<ver>_x64-portable.exe --portable-verify` | 自解压至 NSIS `$PLUGINSDIR\ShadowEncoder` 并依次校验主程序 `--portable-verify-runtime`、`ffmpeg.exe -version`、`ffprobe.exe -version`、`shadowencoder-cli.exe --version` 退出码均为 `0`（脚本本身不校验退出后解压目录残留） |
 | `shadowencoder-cli help` / `-h` / `--help` / `--version` | 离线可用，直接输出编译内嵌的完整 Agent Skill Markdown 或版本信息 |
 
 ---
@@ -178,12 +161,12 @@ ShadowEncoder 的前端界面已确立成熟、统一的视觉系统，后续所
 
 ## 7. 运行时依赖与工程红线
 
-1. **FFmpeg 版本门禁**：`package:windows`、`package:portable`、`package:manager` 与 `--shadow-self-test` 均强制要求 **FFmpeg 9.x / FFprobe 9.x**（历史发布基线 `9.0-essentials_build-www.gyan.dev`，校验值见 [docs/ffmpeg.md](./docs/ffmpeg.md)；注意当前本机 `ffmpeg/win/` 现状见 [PROGRESS.md](./PROGRESS.md)）。
-2. **媒体工具解析优先级（THE SHADOW 共享运行时互操作）**：Windows 下优先读取环境变量 `SHADOW_RUNTIME_FFMPEG` / `SHADOW_RUNTIME_FFPROBE`（绝对路径且存在），其次主程序同目录随包 `ffmpeg.exe` / `ffprobe.exe`，最后回退系统 `PATH`。
-3. **数据目录隔离**：当环境变量 `SHADOW_MANAGED_PRODUCT_ID=shadowencoder` 时，使用 THE SHADOW 标准数据目录 `%APPDATA%\THE SHADOW\ShadowEncoder`；独立运行使用 Tauri 默认 `app_data_dir()`。
+1. **媒体工具** 按 [FFmpeg 基线](docs/ffmpeg.md) 校验同版 9.x 工具，正式版仅使用 Manager 共享运行时。
+2. **推理环境** 正式版使用托管 ONNX DirectML 1.24.3，五款 CUDA 模型暂未开放。
+3. **预设库** 正式版使用 %APPDATA%\THE SHADOW\ShadowEncoder，调试版使用 com.shadowencoder.app.dev。旧预设自动备份合并。
 4. **生产协议强制**：Windows 发布构建必须启用 Cargo `--features custom-protocol`，禁止把开发地址 `http://127.0.0.1:1420` 泄漏至发布包。
 5. **Agent 安全红线**：Agent CLI 严禁批量修改、JSON Patch、覆盖已有文件、移动/删除源文件、注入任意 FFmpeg 参数或开放网络端口；针对既有实体的改删操作须携带 `--revision`（`preset create`、`source add`、`task cancel`、`undo` 除外），可逆 Agent 操作记录至最近 20 步撤回栈（`task cancel` 不入撤回栈）。
-6. **空预设出厂原则**：Fresh install 状态下所有 11 类预设均为空，CLI 与 GUI 均不得静默注入演示预设。
+6. **空预设出厂原则**：Fresh install 状态下所有 13 类预设均为空，CLI 与 GUI 均不得静默注入演示预设。
 7. **UI 默认验证原则**：任何影响运行态界面的前端改动，完成后的默认验证必须通过 `app\dev-tauri.bat` 启动真实桌面应用进行冒烟与视觉检查，不能仅以 `tsc` 或单元测试替代（参见 [AGENTS.md](./AGENTS.md)）。
 8. **许可证边界**：主程序与静态链接的 Gifski 遵循 `AGPL-3.0-or-later`。模型单独获取并遵循上游许可，详见[独立超分调研](docs/modules/upscale-standalone.md)。
 
@@ -196,11 +179,11 @@ ShadowEncoder 的前端界面已确立成熟、统一的视觉系统，后续所
 | [PROGRESS.md](./PROGRESS.md) | 当前真实开发进度、版本演进账本、验证基线、工作区未提交改动与 Starcode 下一步优先级 |
 | [docs/visual-spec.md](./docs/visual-spec.md) | KFL（Kasidia Frontend Law）视觉与交互基线规格、Token 契约与保留设计决策 |
 | [docs/modules/media-pipeline.md](./docs/modules/media-pipeline.md) | 音视频转码、混音、检测、透明通道、截取/截图/序列帧/GIF/WebP 管线与统一输出契约 |
-| [docs/modules/queue-presets-dit.md](./docs/modules/queue-presets-dit.md) | 共享素材树/分组批次、11 类预设系统、DIT 备份引擎与节点流程/JS 脚本沙箱规格 |
+| [docs/modules/queue-presets-dit.md](./docs/modules/queue-presets-dit.md) | 共享素材树/分组批次、13 类预设系统、DIT 备份引擎与节点流程/JS 脚本沙箱规格 |
 | [docs/modules/player-preview.md](./docs/modules/player-preview.md) | 原生 libmpv 硬件预览、帧步进、裁剪选区与弹窗层级防遮挡契约 |
 | [docs/modules/agent-cli.md](./docs/modules/agent-cli.md) | 本地 Agent CLI、Named Pipe/Unix Socket IPC、SQLite 状态机与 20 步撤回实装规格 |
 | [docs/modules/upscale.md](./docs/modules/upscale.md) | Windows 图片与视频本地多倍率超分、独立 CUDA 环境、文字保护与实机回归 |
 | [docs/ffmpeg.md](./docs/ffmpeg.md) | FFmpeg 9.0 打包来源、SHA-256 校验值与 FFmpeg DNN 能力边界说明 |
 | [docs/agent-cli-design.md](./docs/agent-cli-design.md) | Agent CLI 原始架构设计方案（历史归档与设计依据） |
 | [verification.md](./verification.md) | 历次发布与重大功能（v2.2.0 / v2.2.1 / v2.2.7 / v2.2.8）实测证据与手动回归清单 |
-| [docs/releases/](./docs/releases/) | `v2.2.0` 至 `v2.2.8` 逐版本发行说明 |
+| [docs/releases/](./docs/releases/) | `v2.2.0` 至 `v2.3.0` 逐版本发行说明 |

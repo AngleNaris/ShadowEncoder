@@ -76,7 +76,7 @@
 
 - 媒体处理：`transcode`、`mix`、`check`、`compose_alpha`、`screenshot`、`export_gif`、`export_webp`、`export_image_sequence`、`export_segment`
 - 探测与辅助：`get_video_info`（解析 `ffprobe` JSON，含旋转元数据 `side_data_list.rotation` / `tags.rotate` 引起的 90°/270° 宽高交换校正及 Alpha 像素格式识别）、`preview_frame`、`read_media_file`、`probe_path`
-- 任务控制与系统交互：`cancel_ffmpeg`（全局取消当前运行中的子进程树）、`open_path`、`open_url`、`open_output_directory`、`update_check`（查询 GitHub Release）
+- 任务控制与系统交互：`cancel_ffmpeg`（全局取消当前运行中的子进程树）、`open_path`、`open_url`、`open_output_directory`、`update_check`（通过 Manager 刷新并读取已验签目录）
 
 ### 2.2 统一输出路径与命名契约（`OutputOptions`）
 
@@ -118,8 +118,7 @@ interface OutputOptions {
 
 1. **FFmpeg / FFprobe 解析顺序（`resolve_media_program`）**：
    - Windows 下优先读取绝对路径环境变量 `SHADOW_RUNTIME_FFMPEG` / `SHADOW_RUNTIME_FFPROBE`（用于 THE SHADOW Manager 共享运行时互操作）；
-   - 其次检查当前可执行文件同目录的 `ffmpeg.exe` / `ffprobe.exe`；
-   - 调试构建再检查仓库 `ffmpeg/win`，最后按顺序检查 `PATH` 中的绝对目录。每个程序分别用 `-version` 校验名称和主版本（运行时至少 8），缓存首个匹配结果。缺少合格工具则启动失败，替换运行时后需重新启动应用。
+   - 缺失时读取 SHADOW_RUNTIMES_MANIFEST 的 ffmpeg 条目。要求两工具均为绝对路径、版本完全一致且主版本为 9。调试版额外允许仓库 ffmpeg/win。自检与业务共用解析结果。
    - 窗口内并行媒体命令共享停止信号，最后一个命令退出后释放。前端等待停止请求返回后才开放下一轮，转码全败会反馈失败，部分成功保留已有输出。
    - Blob 预览回退使用二进制 IPC，上限 64 MiB。原生 mpv 与 asset 流式路径不受该限制。
 2. **无窗口执行**：所有媒体子进程必须经 `media_command` 启动，Windows 统一传入 `CREATE_NO_WINDOW`，防止闪现黑框（配有防回归测试 `app/tests/mediaProcess.test.mjs`）。

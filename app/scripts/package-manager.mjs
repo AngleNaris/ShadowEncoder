@@ -1,4 +1,5 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { writeFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -28,36 +29,17 @@ const releaseRoot = resolve(cargoTargetDirectory, 'release');
 const outDir = resolve(
   process.argv[2] ?? resolve(releaseRoot, 'bundle', 'manager'),
 );
-const releasePack = resolve(
-  repoRoot,
-  '..',
-  'shadowstarter',
-  'src-tauri',
-  'target',
-  'release',
-  'shadow-pack.exe',
-);
-const debugPack = resolve(
-  repoRoot,
-  '..',
-  'shadowstarter',
-  'src-tauri',
-  'target',
-  'debug',
-  'shadow-pack.exe',
-);
-const shadowPack =
-  process.env.SHADOW_PACK_EXE || (existsSync(releasePack) ? releasePack : debugPack);
-
-if (!existsSync(shadowPack)) {
-  throw new Error(`找不到 shadow-pack.exe: ${shadowPack}`);
-}
+const shadowPack = [
+  process.env.SHADOW_PACK_EXE,
+  process.env.LOCALAPPDATA && resolve(process.env.LOCALAPPDATA, 'THE SHADOW Manager/shadow-pack.exe'),
+  resolve(repoRoot, '../shadowstarter/src-tauri/target/release/shadow-pack.exe'),
+  'C:/_MY_WORK/shadowstarter/src-tauri/target/release/shadow-pack.exe',
+].find(path => path && existsSync(path));
+if (!shadowPack) throw new Error('请安装 THE SHADOW Manager 或设置 SHADOW_PACK_EXE');
 
 const files = [
   [resolve(releaseRoot, 'shadowencoder.exe'), 'app/ShadowEncoder.exe'],
   [resolve(releaseRoot, 'shadowencoder-cli.exe'), 'app/shadowencoder-cli.exe'],
-  [resolve(releaseRoot, 'ffmpeg.exe'), 'app/ffmpeg.exe'],
-  [resolve(releaseRoot, 'ffprobe.exe'), 'app/ffprobe.exe'],
   [resolve(releaseRoot, 'libmpv-2.dll'), 'app/libmpv-2.dll'],
   [resolve(repoRoot, 'LICENSE'), 'app/LICENSE'],
   [resolve(repoRoot, 'THIRD_PARTY_NOTICES.md'), 'app/THIRD_PARTY_NOTICES.md'],
@@ -69,11 +51,16 @@ for (const [src] of files) {
   }
 }
 
-verifyFfmpegDirectory(releaseRoot, 'Manager 打包输入');
-
-const gitHead =
-  spawnSync('git', ['-C', repoRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout?.trim() ||
-  'local';
+const toolDir = resolve(repoRoot, 'ffmpeg/win');
+verifyFfmpegDirectory(toolDir, '共享媒体工具验证');
+function git(...args) {
+  const proc = spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8' });
+  if (proc.status !== 0) throw new Error(proc.stderr || '无法检查 Git 状态');
+  return proc.stdout.trim();
+}
+const gitHead = git('rev-parse', 'HEAD');
+if (git('status', '--porcelain')) throw new Error('请从干净的工作树打包');
+const sha = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 
 const stage = mkdtempSync(resolve(tmpdir(), 'shadowencoder-mgr-'));
 try {
@@ -85,6 +72,9 @@ try {
   // Headless probe smoke check directly from staged payload outside repo!
   const probe = spawnSync(resolve(stage, 'app', 'ShadowEncoder.exe'), ['--shadow-self-test', '--json'], {
     cwd: resolve(stage, 'app'),
+    env: { ...process.env, APPDATA: resolve(stage, 'probe'),
+      SHADOW_RUNTIME_FFMPEG: resolve(toolDir, 'ffmpeg.exe'),
+      SHADOW_RUNTIME_FFPROBE: resolve(toolDir, 'ffprobe.exe') },
     encoding: 'utf8',
     windowsHide: true,
   });
@@ -92,11 +82,12 @@ try {
     throw new Error(`ShadowEncoder 自检探针失败 (${probe.status}): ${probe.stdout} ${probe.stderr}`);
   }
   const report = JSON.parse(probe.stdout.trim());
-  if (!report.ok || report.productId !== 'shadowencoder' || report.version !== version) {
+  if (!report.ok || report.checks.length !== 6 || !report.checks.every(c => c.ok) || report.productId !== 'shadowencoder' || report.version !== version) {
     throw new Error(`自检 JSON 校验失败: ${probe.stdout.trim()}`);
   }
   console.log(`[shadowencoder] staged self-test OK: ${probe.stdout.trim()}`);
 
+  rmSync(resolve(stage, 'probe'), { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
   const pack = spawnSync(
     shadowPack,
@@ -124,6 +115,28 @@ try {
   if (pack.status !== 0) {
     throw new Error(`shadow-pack 失败 (exit=${pack.status})`);
   }
+  const meta = JSON.parse(readFileSync(resolve(outDir, 'shadowencoder-' + version + '-app.report.json'), 'utf8'));
+  const { packageId, label, packageVersion, required, unpackedSize, archiveFilename, archiveSha256, parts } = meta;
+  const archive = resolve(outDir, archiveFilename);
+  const audit = spawnSync(shadowPack, ['audit-archive', '--archive', archive, '--kind', 'app',
+    '--id', pkg.name, '--version', version, '--package', 'app', '--launch-path', 'app/ShadowEncoder.exe',
+    '--expected-sha256', archiveSha256, '--json'], { stdio: 'inherit' });
+  if (audit.status !== 0 || sha(archive) !== archiveSha256) throw new Error('Manager 归档审计失败');
+  const manifest = {
+    schemaVersion: 1, kind: 'app', distribution: 'manager', id: pkg.name, version, tag: 'v' + version,
+    arch: 'x64', platform: 'windows', buildCommit: gitHead, buildDirty: false,
+    builtAt: meta.builtAt, preEncrypted: false,
+    releaseNotes: '请先在 Manager 的运行环境安装 FFmpeg 9。新增超分、抠图、透明导出与工作流支持，自动合并旧预设。AI 功能需安装 ONNX Runtime DirectML 1.24.3。五款 CUDA 模型暂未开放。',
+    runtimeDeps: [
+      { runtimeId: 'ffmpeg', required: true, minVersion: '9.0.0', purpose: '视频转码与素材探测' },
+      { runtimeId: 'onnx-dml', required: false, minVersion: '1.24.3', purpose: '原生 DirectML 超分推理' },
+    ],
+    packages: [{ packageId, label, packageVersion, required, unpackedSize, archiveFilename, archiveSha256, parts }],
+  };
+  if (git('rev-parse', 'HEAD') !== gitHead || git('status', '--porcelain')) throw new Error('打包期间工作树发生变化');
+  writeFileSync(resolve(outDir, 'shadow-release.json'), JSON.stringify(manifest, null, 2) + '\n');
+  writeFileSync(resolve(outDir, 'SHA256SUMS.txt'), [archiveFilename, 'shadow-release.json']
+    .map(file => sha(resolve(outDir, file)) + '  ' + file + '\n').join(''));
 } finally {
   rmSync(stage, { recursive: true, force: true });
 }

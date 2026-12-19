@@ -87,7 +87,7 @@ const AGENT_TASK_LABEL: Record<AgentTaskSnapshot['function'], string> = {
 };
 
 // Tauri 运行时会用 getVersion() 读取真实版本号；此处仅作浏览器直开 Vite 时的回退值
-const FALLBACK_APP_VERSION = "2.2.9";
+const FALLBACK_APP_VERSION = "2.3.0";
 const PROJECT_GITHUB_URL = "https://github.com/AngleNaris/shadowencoder";
 
 const THEME_ACCENT_OPTIONS = [
@@ -158,7 +158,7 @@ function UpdateDialog({ onClose, version }: { onClose: () => void; version: stri
     : info?.update_available ? "发现可用更新" : "当前已是最新版本";
   const statusDetail = checking ? "正在连接更新服务，请稍候"
     : info?.error ? "请稍后重新检查"
-    : info?.update_available ? "可以前往项目仓库查看最新发布" : "当前安装版本无需更新";
+    : info?.update_available ? "请在 THE SHADOW Manager 中更新" : "当前安装版本无需更新";
   const displayedVersion = (info?.update_available ? info.latest_version : info?.current_version) || version;
   const repositoryUrl = info?.release_url || PROJECT_GITHUB_URL;
 
@@ -216,7 +216,7 @@ function UpdateDialog({ onClose, version }: { onClose: () => void; version: stri
           <button
             type="button"
             className="se-update-repository"
-            title="打开 ShadowEncoder GitHub 仓库"
+            title="打开更新渠道"
             onClick={() => {
               void openUrl(repositoryUrl).catch((error) => {
                 setInfo((current) => ({
@@ -226,8 +226,8 @@ function UpdateDialog({ onClose, version }: { onClose: () => void; version: stri
               });
             }}
           >
-            <span>项目仓库</span>
-            <strong>github.com/AngleNaris/shadowencoder</strong>
+            <span>更新渠道</span>
+            <strong>THE SHADOW Manager</strong>
             <IconExport size={14} />
           </button>
         </div>

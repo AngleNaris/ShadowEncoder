@@ -164,11 +164,12 @@ export function ModelManager({ onBusyChange }: { onBusyChange: (busy: boolean) =
         <div className="model-env">
           <div>
             <strong>运行环境</strong>
+            {!import.meta.env.DEV && <small>五款 CUDA 模型本版暂未开放</small>}
             <span title={status.runtime ?? ''}>ONNX Runtime</span>
             {active === 'runtime' ? <><span>安装中 {task.progress}%</span>{cancel}</> :
               restart ? <span>等待重启</span> :
               runtimeReady ? <span>{status.directml ? 'DirectML · ' + status.gpu : 'CPU 模式'}</span> :
-              <ui.Button disabled={busy} icon={<IconImport size={14} />} title="下载运行环境，约 205 MB"
+              <ui.Button disabled={busy} icon={<IconImport size={14} />} title="通过 THE SHADOW Manager 安装 ONNX Runtime DirectML"
                 onClick={() => void run('runtime', 'install', '')}>安装环境</ui.Button>}
           </div>
           <div>

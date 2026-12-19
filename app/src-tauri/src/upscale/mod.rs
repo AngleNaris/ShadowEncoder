@@ -60,6 +60,7 @@ pub async fn upscale_run(
     rect: Vec<f64>,
     window: tauri::Window,
 ) -> Result<String> {
+    if !cfg!(debug_assertions) && model != SR.id { return Err(cuda::UNAVAILABLE.into()); }
     if model != SR.id && cuda::get(&model).is_none() {
         return Err("请选择本地超分模型".into());
     }

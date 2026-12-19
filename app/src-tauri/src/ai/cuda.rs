@@ -319,7 +319,9 @@ pub static ALL: &[Bundle] = &[
 pub fn get(id: &str) -> Option<&'static Bundle> {
     ALL.iter().find(|m| m.id == id)
 }
+pub const UNAVAILABLE: &str = "本版暂未开放五款 CUDA 模型，请使用 Real-ESRGAN 2×";
 pub fn entries(root: &Path) -> Vec<Value> {
+    if !cfg!(debug_assertions) { return Vec::new(); }
     let hw = Hardware::detect(root);
     ALL.iter().map(|m| m.entry(root, &hw)).collect()
 }

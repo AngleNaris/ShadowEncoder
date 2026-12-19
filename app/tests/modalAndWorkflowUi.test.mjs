@@ -101,7 +101,7 @@ test('全部弹窗注册共享模态层且播放器保留帧与弹窗同速淡�
   assert.match(theme, /\.se-player-canvas, \.se-player-video\s*\{[\s\S]*transition:\s*opacity 160ms/);
 });
 
-test('更新检查读取 GitHub Release 且仓库链接调用受限系统浏览器命令', async () => {
+test('更新检查读取 Manager 签名目录 且仓库链接调用受限系统浏览器命令', async () => {
   const [appSource, bridgeSource, rustSource] = await Promise.all([
     readFile(new URL('../src/App.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../src/lib/ffmpeg.ts', import.meta.url), 'utf8'),
@@ -110,7 +110,7 @@ test('更新检查读取 GitHub Release 且仓库链接调用受限系统浏览�
 
   assert.match(appSource, /openUrl\(repositoryUrl\)/);
   assert.match(bridgeSource, /invoke<void>\('open_url', \{ url \}\)/);
-  assert.match(rustSource, /api\.github\.com\/repos\/AngleNaris\/shadowencoder\/releases\/latest/);
+  assert.match(rustSource, /manager_cli\(&\["catalog", "refresh"\]\)[\s\S]*"product", "show", "shadowencoder"/);
   assert.match(rustSource, /async fn update_check\(\)[\s\S]*run_blocking\(update_check_blocking\)\.await/);
   assert.match(rustSource, /fn is_allowed_project_url/);
 });

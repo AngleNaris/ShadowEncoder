@@ -96,7 +96,7 @@
 - **空预设出厂原则**：Fresh install 状态下 13 类预设全部为空，并自动清理历史遗留的 `*-default-*` 内置预设 ID。
 - **版本感知（`revision`）**：每个预设维护递增整型 `revision`，流程节点引用预设时记录其版本并在变化时可感知。
 - **UI 规则共享**：主界面与预设管理弹窗共用 `presetUiRules.ts`（显隐与禁用状态一致）与 `BackupFields` 等组件；预设列表支持拖拽排序并持久化；**导出 JSON** 通过 Rust `export_presets` 调用原生保存对话框（避开 WebView2 拦截 `<a download>`），**导入 JSON** 通过前端隐藏 `<input type="file" accept="application/json,.json">` 文件选择器读取。
-- **导入兼容性**。支持当前导出的 `{type, presets}` 和预设数组。转码页还支持手动导入 [1.0 预设文件](../../app/presets.json)，依次追加 `defaults` 和 `custom`，每条生成新 ID。此旧格式的 `audioOnly: true` 按静音视频处理，`scale` 按长边处理。类型不匹配或参数结构无效时整批拒绝导入。
+- **导入兼容性**。支持当前导出的 `{type, presets}` 和预设数组。转码页还支持手动导入 [1.0 预设文件](../../app/presets.json)，依次追加 `defaults` 和 `custom`，保留现有 ID 与 revision，仅缺 ID 或旧格式文件内重复 ID 时生成新 ID。当前格式同 ID 同内容跳过，冲突拒绝整批导入。首次启动跨库合并规则见 [2.3.0](../releases/v2.3.0.md)。此旧格式的 `audioOnly: true` 按静音视频处理，`scale` 按长边处理。类型不匹配或参数结构无效时整批拒绝导入。
 
 ---
 

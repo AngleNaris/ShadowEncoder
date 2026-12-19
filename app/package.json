@@ -1,7 +1,7 @@
 {
   "name": "shadowencoder",
   "private": true,
-  "version": "2.2.9",
+  "version": "2.3.0",
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {
@@ -10,9 +10,8 @@
     "build": "tsc && vite build",
     "build:cli": "node scripts/stage-agent-cli.mjs",
     "verify:ffmpeg": "node scripts/verify-ffmpeg.mjs",
-    "package:windows": "npm run verify:ffmpeg && npm run build:cli && tauri build --features custom-protocol --config src-tauri/tauri.windows.conf.json",
-    "package:portable": "npm run package:windows && node scripts/package-portable.mjs",
-    "package:manager": "node scripts/package-manager.mjs",
+    "build:manager": "npm run verify:ffmpeg && npm run build:cli && tauri build --no-bundle --features custom-protocol",
+    "package:manager": "npm run build:manager && node scripts/package-manager.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },

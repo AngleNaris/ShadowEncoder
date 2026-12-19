@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use tauri::Manager;
+
 
 pub(crate) type Result<T> = std::result::Result<T, String>;
 pub(crate) type ChildHandle = Arc<Mutex<Child>>;
@@ -113,31 +113,39 @@ pub(super) fn cancel_for(window: &str) -> bool {
     }
 }
 
-pub(crate) fn root(window: &tauri::Window) -> Result<PathBuf> {
-    let config = window
-        .path()
-        .app_local_data_dir()
-        .map_err(|e| e.to_string())?
-        .join("model-dir.txt");
-    if config.exists() {
-        let dir = PathBuf::from(std::fs::read_to_string(config).map_err(|e| e.to_string())?);
-        if !dir.is_absolute() {
-            return Err("模型目录必须是绝对路径".into());
+fn model_base() -> Result<PathBuf> {
+    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("缺少 LOCALAPPDATA")?);
+    let dir = if cfg!(debug_assertions) {
+        root.join("com.shadowencoder.app.dev")
+    } else {
+        root.join("THE SHADOW/ShadowEncoder")
+    };
+    // Keep existing models in place. Only copy the directory preference on first use.
+    if !cfg!(debug_assertions) && !dir.join("model-dir.txt").exists() {
+        let legacy = root.join("com.shadowencoder.app");
+        let config = legacy.join("model-dir.txt");
+        let preference = if config.is_file() {
+            Some(std::fs::read_to_string(config).map_err(|e| e.to_string())?)
+        } else if legacy.join("matting-models").is_dir() {
+            Some(legacy.join("matting-models").to_string_lossy().into_owned())
+        } else { None };
+        if let Some(path) = preference {
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            std::fs::write(dir.join("model-dir.txt"), path).map_err(|e| e.to_string())?;
         }
-        return Ok(dir);
     }
-    match std::env::var_os("SHADOW_MATTING_MODEL_DIR") {
-        Some(value) => {
-            let root = PathBuf::from(value);
-            if !root.is_absolute() {
-                return Err("SHADOW_MATTING_MODEL_DIR 必须是绝对路径".into());
-            }
-            Ok(root)
-        }
-        None => Ok(window
-            .path()
-            .app_local_data_dir()
-            .map_err(|e| e.to_string())?
-            .join("matting-models")),
-    }
+    Ok(dir)
+}
+
+pub(crate) fn root(_window: &tauri::Window) -> Result<PathBuf> {
+    let base = model_base()?;
+    let config = base.join("model-dir.txt");
+    let dir = if config.is_file() {
+        PathBuf::from(std::fs::read_to_string(config).map_err(|e| e.to_string())?)
+    } else {
+        std::env::var_os("SHADOW_MATTING_MODEL_DIR").map(PathBuf::from)
+            .unwrap_or_else(|| base.join("matting-models"))
+    };
+    if !dir.is_absolute() { return Err("模型目录必须是绝对路径".into()); }
+    Ok(dir)
 }

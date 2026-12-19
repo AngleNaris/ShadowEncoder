@@ -36,41 +36,49 @@ use tauri::{Emitter, Manager};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 #[cfg(windows)]
-fn find_windows_media_tool(name: &str, variable: &str) -> PathBuf {
-    let filename = format!("{name}.exe");
-    let mut candidates = Vec::new();
-    if let Some(path) = std::env::var_os(variable) {
-        candidates.push(PathBuf::from(path));
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        candidates.push(exe.with_file_name(&filename));
-    }
-    if cfg!(debug_assertions) {
-        let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ffmpeg/win").join(&filename);
-        if let Ok(path) = dev.canonicalize() {
-            candidates.push(path);
+fn runtime_entry(id: &str) -> Option<Value> {
+    let path = PathBuf::from(std::env::var_os("SHADOW_RUNTIMES_MANIFEST")?);
+    let registry: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    registry.get("runtimes")?.get(id).cloned()
+}
+
+#[cfg(windows)]
+fn media_pair() -> &'static Option<[PathBuf; 2]> {
+    static PAIR: OnceLock<Option<[PathBuf; 2]>> = OnceLock::new();
+    PAIR.get_or_init(|| {
+        let entry = runtime_entry("ffmpeg");
+        let pair = ["SHADOW_RUNTIME_FFMPEG", "SHADOW_RUNTIME_FFPROBE"].map(|key| {
+            std::env::var_os(key).map(PathBuf::from)
+                .or_else(|| entry.as_ref()?["env"][key].as_str().map(PathBuf::from))
+                .unwrap_or_default()
+        });
+        let valid = |paths: &[PathBuf; 2]| {
+            let versions = [0, 1].map(|i| {
+                if !paths[i].is_absolute() { return None; }
+                let tool = ["ffmpeg", "ffprobe"][i];
+                let out = Command::new(&paths[i]).creation_flags(CREATE_NO_WINDOW)
+                    .arg("-version").output().ok()?;
+                let text = String::from_utf8_lossy(&out.stdout);
+                if !out.status.success() || parse_media_major(&text, tool) != Some(9) { return None; }
+                Some(text.split_whitespace().nth(2)?.to_owned())
+            });
+            versions[0].is_some() && versions[0] == versions[1]
+        };
+        if valid(&pair) { return Some(pair); }
+        if cfg!(debug_assertions) {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ffmpeg/win");
+            let dev = [dir.join("ffmpeg.exe"), dir.join("ffprobe.exe")];
+            if valid(&dev) { return Some(dev); }
         }
-    }
-    if let Some(path) = std::env::var_os("PATH") {
-        candidates.extend(std::env::split_paths(&path).map(|dir| dir.join(&filename)));
-    }
-    // Empty paths fail at spawn instead of handing the old first PATH hit back to Windows.
-    candidates.into_iter().find(|path| {
-        path.is_absolute() && media_tool_major(path, name).is_some_and(|major| major >= 8)
-    }).unwrap_or_default()
+        None
+    })
 }
 
 fn resolve_media_program(program: &str) -> PathBuf {
     #[cfg(windows)]
-    {
-        static FFMPEG: OnceLock<PathBuf> = OnceLock::new();
-        static FFPROBE: OnceLock<PathBuf> = OnceLock::new();
-        let (cache, variable) = match program {
-            "ffmpeg" => (&FFMPEG, "SHADOW_RUNTIME_FFMPEG"),
-            "ffprobe" => (&FFPROBE, "SHADOW_RUNTIME_FFPROBE"),
-            _ => return program.into(),
-        };
-        return cache.get_or_init(|| find_windows_media_tool(program, variable)).clone();
+    if matches!(program, "ffmpeg" | "ffprobe") {
+        return media_pair().as_ref().map(|paths| paths[usize::from(program == "ffprobe")].clone())
+            .unwrap_or_default();
     }
     #[cfg(target_os = "macos")]
     if matches!(program, "ffmpeg" | "ffprobe") {
@@ -82,9 +90,6 @@ fn resolve_media_program(program: &str) -> PathBuf {
         }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                #[cfg(target_os = "windows")]
-                let bundled = dir.join(format!("{program}.exe"));
-                #[cfg(target_os = "macos")]
                 let bundled = dir.join("../Resources/media").join(program);
                 if bundled.is_file() {
                     return bundled;
@@ -5049,9 +5054,6 @@ fn open_path(path: String) -> Result<(), String> {
 
 const PROJECT_GITHUB_URL: &str = "https://github.com/AngleNaris/shadowencoder";
 const PROJECT_GITHUB_URL_NORMALIZED: &str = "https://github.com/anglenaris/shadowencoder";
-const LATEST_RELEASE_API_URL: &str =
-    "https://api.github.com/repos/AngleNaris/shadowencoder/releases/latest";
-
 fn is_allowed_project_url(url: &str) -> bool {
     let normalized = url.to_ascii_lowercase();
     normalized == PROJECT_GITHUB_URL_NORMALIZED
@@ -5615,41 +5617,37 @@ fn parse_release_version(tag: &str) -> Result<semver::Version, String> {
         .or_else(|| trimmed.strip_prefix('V'))
         .unwrap_or(trimmed);
     semver::Version::parse(normalized)
-        .map_err(|error| format!("GitHub Release 版本号无效 ({tag}): {error}"))
+        .map_err(|error| format!("Manager 目录版本号无效 ({tag}): {error}"))
 }
 
 fn update_check_blocking() -> Result<Value, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(5))
-        .timeout(Duration::from_secs(12))
-        .build();
-    let release: Value = agent
-        .get(LATEST_RELEASE_API_URL)
-        .set("Accept", "application/vnd.github+json")
-        .set("User-Agent", "ShadowEncoder-Update-Check")
-        .call()
-        .map_err(|error| format!("无法检查 GitHub Release: {error}"))?
-        .into_json()
-        .map_err(|error| format!("无法解析 GitHub Release: {error}"))?;
-    let tag = release
-        .get("tag_name")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "GitHub Release 缺少 tag_name".to_string())?;
-    let latest = parse_release_version(tag)?;
+    let release = manager_cli(&["catalog", "refresh"])
+        .and_then(|_| manager_cli(&["product", "show", "shadowencoder"]))?;
+    let product = &release["data"]["product"];
+    let latest = parse_release_version(product["version"].as_str().ok_or("Manager 目录缺少版本号")?)?;
     let current = parse_release_version(env!("CARGO_PKG_VERSION"))?;
-    let release_url = release
-        .get("html_url")
-        .and_then(Value::as_str)
-        .filter(|url| is_allowed_project_url(url))
-        .unwrap_or(PROJECT_GITHUB_URL);
-
     Ok(serde_json::json!({
         "current_version": current.to_string(),
         "latest_version": latest.to_string(),
         "update_available": latest > current,
-        "notes": release.get("body").and_then(Value::as_str).unwrap_or(""),
-        "release_url": release_url,
+        "notes": product["releaseNotes"].as_str().unwrap_or(""),
+        "release_url": format!("{PROJECT_GITHUB_URL}/releases/latest"),
     }))
+}
+
+fn manager_cli(args: &[&str]) -> Result<Value, String> {
+    let path = PathBuf::from(std::env::var_os("SHADOW_MANAGER_EXE")
+        .ok_or("请从 THE SHADOW Manager 启动应用")?)
+        .with_file_name(if cfg!(windows) { "shadow-manager.exe" } else { "shadow-manager" });
+    if !path.is_absolute() { return Err("Manager 路径无效".into()); }
+    let mut cmd = Command::new(path);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let result = cmd.args(args).output().map_err(|e| format!("无法调用 Manager：{e}"))?;
+    if !result.status.success() {
+        return Err(format!("Manager 操作失败：{}", String::from_utf8_lossy(&result.stderr)));
+    }
+    serde_json::from_slice(&result.stdout).map_err(|e| format!("Manager 返回格式错误：{e}"))
 }
 
 #[tauri::command]
@@ -5933,7 +5931,7 @@ mod tests {
     fn media_tools_mux_probe_detect_and_stop_real_processes() {
         for name in ["ffmpeg", "ffprobe"] {
             let path = resolve_media_program(name);
-            assert!(path.is_absolute() && media_tool_major(&path, name).unwrap() >= 8);
+            assert!(path.is_absolute() && media_tool_major(&path, name).unwrap() == 9);
         }
         let dir = dit_test_root("mux");
         std::fs::create_dir_all(&dir).unwrap();
@@ -6614,8 +6612,8 @@ fn agent_request(
 }
 
 #[cfg(not(target_os = "macos"))]
-fn probe_media_tool_major_9(dir: &Path, name: &str) -> bool {
-    media_tool_major(&dir.join(format!("{name}.exe")), name) == Some(9)
+fn probe_media_tool_major_9(name: &str) -> bool {
+    media_tool_major(&resolve_media_program(name), name) == Some(9)
 }
 
 fn media_tool_major(candidate: &Path, name: &str) -> Option<u32> {
@@ -6708,13 +6706,13 @@ fn handle_shadow_probe_cli() -> Option<i32> {
             .unwrap_or_else(|| PathBuf::from("."));
 
         let custom_protocol_ok = cfg!(feature = "custom-protocol");
-        let ffmpeg_ok = probe_media_tool_major_9(&exe_dir, "ffmpeg");
-        let ffprobe_ok = probe_media_tool_major_9(&exe_dir, "ffprobe");
+        let ffmpeg_ok = probe_media_tool_major_9("ffmpeg");
+        let ffprobe_ok = probe_media_tool_major_9("ffprobe");
         let cli_ok = exe_dir.join("shadowencoder-cli.exe").is_file();
         let libmpv_ok = probe_libmpv_loadable(&exe_dir);
         let data_dir_ok = resolve_shadow_standard_data_dir()
             .map(|d| std::fs::create_dir_all(&d).is_ok())
-            .unwrap_or(true);
+            .unwrap_or(false);
 
         let all_ok = custom_protocol_ok && ffmpeg_ok && ffprobe_ok && cli_ok && libmpv_ok && data_dir_ok;
         let payload = serde_json::json!({
@@ -6741,14 +6739,13 @@ fn main() {
         std::process::exit(code);
     }
 
-    if std::env::args_os().any(|argument| argument == "--portable-verify-runtime") {
-        if !cfg!(feature = "custom-protocol") {
-            eprintln!("portable runtime was built without the custom-protocol feature");
-            std::process::exit(2);
-        }
-        return;
+    #[cfg(all(windows, not(debug_assertions)))]
+    if std::env::var("SHADOW_MANAGED_PRODUCT_ID").as_deref() != Ok("shadowencoder") || media_pair().is_none() {
+        rfd::MessageDialog::new().set_title("ShadowEncoder")
+            .set_description("请在 THE SHADOW Manager 的运行环境中安装或修复 FFmpeg 9，再从 Manager 启动 ShadowEncoder。")
+            .show();
+        std::process::exit(1);
     }
-
     let builder = tauri::Builder::default();
     #[cfg(not(target_os = "macos"))]
     let builder = builder.manage(mpv_player::MpvState::default());
@@ -6761,22 +6758,23 @@ fn main() {
         .setup(|app| {
             #[cfg(target_os = "macos")]
             macos::set_dock_icon()?;
-            let app_data_dir = if std::env::var("SHADOW_MANAGED_PRODUCT_ID").ok().as_deref()
-                == Some("shadowencoder")
-            {
-                let dir = resolve_shadow_standard_data_dir()
-                    .ok_or_else(|| std::io::Error::other("无法定位 THE SHADOW 标准用户数据目录"))?;
-                std::fs::create_dir_all(&dir)?;
-                dir
+            #[cfg(windows)]
+            let legacy = PathBuf::from(std::env::var_os("APPDATA")
+                .ok_or_else(|| std::io::Error::other("缺少 APPDATA"))?).join("com.shadowencoder.app");
+            #[cfg(not(windows))]
+            let legacy = app.path().app_data_dir()?;
+            let dir = if cfg!(debug_assertions) {
+                legacy.with_file_name("com.shadowencoder.app.dev")
             } else {
-                app.path().app_data_dir().map_err(|error| {
-                    std::io::Error::other(format!("无法定位应用数据目录: {error}"))
-                })?
+                resolve_shadow_standard_data_dir().unwrap_or_else(|| legacy.clone())
             };
-            let agent_service = shadowencoder_agent_core::AgentService::open(
-                app_data_dir.join("shadowencoder-agent.sqlite3"),
-            )
-            .map_err(std::io::Error::other)?;
+            let db = "shadowencoder-agent.sqlite3";
+            let agent_service = shadowencoder_agent_core::AgentService::open(dir.join(db))
+                .map_err(std::io::Error::other)?;
+            if !cfg!(debug_assertions) && dir != legacy {
+                agent_service.import_legacy(&legacy.join(db), &dir.join("backups"))
+                    .map_err(std::io::Error::other)?;
+            }
             app.manage(agent_service.clone());
             agent_ipc::start(agent_service, app.handle().clone()).map_err(std::io::Error::other)?;
 

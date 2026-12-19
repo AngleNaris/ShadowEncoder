@@ -1,20 +1,11 @@
-# ShadowEncoder 当前进度与验证基线账本
+# ShadowEncoder 进度
 
-> 更新时间 2026-12-17
-> 当前代码基线 `338ff12`，保留工作区本地 AI 改造。下文 12 月 8 日的测试和变更清单为历史记录。
-> 用途：为 **Starcode** 正式接入提供严格基于代码与真实测试记录的项目状态交接账本。
+## v2.3.0 · 2026-12-19
 
----
-
-## 1. 当前版本与工作区状态总览
-
-| 状态分类 | 版本 / 标识 | 事实摘要 |
-| --- | --- | --- |
-| **已发布 / 已打标签主线** | `v2.2.9` (`5196894`) | 完成 THE SHADOW Manager 双轨打包（`scripts/release.ps1` + `package-manager.mjs`）、无头自检探针（`--shadow-self-test`）、共享 FFmpeg/FFprobe 运行时优先解析、离线 CLI help 参数支持，以及 Agent CLI 全 11 类功能与运行态集成。 |
-| **工作区未提交改动** | 基于 `338ff12` | 本地 Real-ESRGAN 2× 支持图片和视频，三款图片和两款视频模型提供独立 CUDA 选项，PP-OCRv3 和固定区域保护共用。并完成一轮基于 KFL 2.0.0 的全界面端到端精磨（零 `outline`/`box-shadow` 焦点外框、`MIN-7` 预设溢出菜单与重复行 hover/focus-within 浮现、弹窗 `role="dialog"` + `Escape` + 焦点恢复 + Portal 隔离、12 项导航轨防遮挡、直角图标收口与浏览器预览错误文案规范化）。 |
-| **待补齐发布文档** | `v2.2.9` 发行说明 | `docs/releases/` 目前更新至 `v2.2.8.md`，`v2.2.9.md` 尚未落盘；`README.md` 顶部下载链接仍为 `2.2.8`（`app/src/App.tsx` 浏览器模式回退版本号已同步修正为 `2.2.9`）。 |
-
----
+- Windows x64 仅为 THE SHADOW Manager 发布。共享 FFmpeg 9.0.0 与可选 ONNX DirectML 1.24.3 已分别进入正式签名目录 35、36。
+- 已合入 macOS ARM64 源码。13 类预设与 12 类流程动作共用 Agent 服务，自动合并旧预设。超分与抠图已接入预设、流程和 CLI。
+- CUDA 五模型仅保留源码实验。后续需分别验证共享 Torch 底座、模型依赖与低显存设备。未验证 macOS 实机和长片。
+- 安装、升级与备份见 [2.3.0 发行说明](docs/releases/v2.3.0.md)。以下为旧版历史记录，旧分发方式已停止。
 
 ## 2. 版本演进里程碑（严格基于 Git 历史与发行记录）
 
@@ -30,26 +21,6 @@
 | **v2.2.7** | `5a5a12d` | 统一界面/流程/CLI 输出命名（保留文件名点号）；新增高级自定义 JS 脚本节点（预处理与编码分离）与输出设置覆盖节点；支持素材拖入独立输入节点（Pointer Events）；新增 `4k-three-grid.js` 示例与 `workflow validate`。 |
 | **v2.2.8** | `54f4b3c` | 脚本节点新增「合并输入 / 分别处理」双模式与未引用输入黄色预警；新增会话态素材分组与批次执行；重构列表整行拖拽排序；优化素材选择弹窗（三态全选、Shift 区间选、框选）。 |
 | **v2.2.9** | `5196894` | 接入 THE SHADOW Manager 双轨发布体系（`package-manager.mjs` Zip64、`scripts/release.ps1`、`--shadow-self-test`、`SHADOW_MANAGED_PRODUCT_ID` 数据目录、`SHADOW_RUNTIME_FFMPEG/FFPROBE` 共享运行时）；Agent CLI 补齐全部 11 类任务（含截图/GIF/WebP/序列帧/截取）并支持离线 `-h`/`--help`。 |
-
----
-
-## 3. 核心模块完成度矩阵
-
-| 模块 | 导航入口 / 归属 | 当前状态 | 关键证据与现状 |
-| --- | --- | --- | --- |
-| **批量转码** | `批量 → 转码` (`encode`) | **已完成并发布** | 支持 H.264/H.265/AV1/VP8/VP9/ProRes/DNxHR/纯音频、CRF/码率/目标体积/2-pass、统一输出命名（保护源文件不覆盖；`uniqueName: true` 时编号避让，普通 GUI 转码向 FFmpeg 传 `-y` 可能覆盖既有同名成品）；已接入预设、流程与 Agent CLI。 |
-| **音频混音** | `批量 → 混音` (`mix`) | **已完成并发布** | EBU R128 响度标准化 + 动态压缩；已接入预设、流程与 Agent CLI。 |
-| **媒体检测** | `批量 → 检测` (`check`) | **已完成并发布** | 分辨率/帧率容差/编码格式对照/中间黑帧检测/递归扫描；已接入预设、流程与 Agent CLI。 |
-| **透明通道** | `工具 → 透明通道` (`alpha`) | **已完成并发布** | 上半 RGB + 下半 Alpha → ProRes 4444，支持原帧率/自定义帧率；已接入预设与 Agent CLI。 |
-| **截图 / 序列帧 / 截取 / GIF / WebP** | `工具 → 截图..WebP` | **已完成并发布** | 共用裁剪框与区间选择；Gifski 1.34.0 RGBA 三档压缩 + FFmpeg 回退；v2.2.9 已全部接入 Agent CLI 任务执行。 |
-| **共享素材树与分组批次** | 左侧主栏 (`FileListContext`) | **已完成并发布** | 目录树懒加载、原生拖入、Pointer Events 拖拽排序/拖入画布、会话态分组按序独立批次执行。 |
-| **11 类统一预设系统** | 全页嵌入 (`presetSystem.tsx`) | **已完成并发布** | SQLite 唯一状态源、revision 乐观锁、拖拽排序、原生 JSON 导入导出、fresh install 空预设。 |
-| **DIT 备份与流程画布** | `DIT → 备份 / 流程` | **已完成并发布** | 多目标 MD5 备份、卷监听自动触发、9 类节点连线画布、JS 预处理脚本沙箱（`merge`/`separate`）、输出设置覆盖节点。 |
-| **原生 libmpv 预览** | 右栏 (`VideoPlayer.tsx` + `mpv_*`) | **已完成并发布** | Windows/Linux 原生 GPU 渲染表面、逐帧步进、选区叠加层、弹窗层级隐藏防穿透。 |
-| **Agent CLI 协作层** | `app/agent-*` + `agent_ipc.rs` | **已完成并发布** | `PROTOCOL_VERSION = 1`、Named Pipe/Unix Socket 当前用户 ACL、11 类任务支持、20 步冲突感知撤回、内嵌 Skill v2。 |
-| **独立版 `v2.2.9` 发布** | `v2.2.9` (`5196894`) | **已公开 Release 发布** | 独立安装包/便携版轨迹已完成打标签与发布；集成共享 FFmpeg/FFprobe 运行时优先解析、离线 CLI help 参数与全 11 类 Agent CLI 任务。 |
-| **THE SHADOW Manager 双轨打包** | `scripts/release.ps1` + `app/scripts/package-manager.mjs` | **脚本已入库，分发/验收凭据待补** | Zip64 打包脚本、双轨发布入口与 `--shadow-self-test` 探针已入库，但公开 Release 暂无 Manager ZIP 产物，Manager 侧分发与验收凭据仍待补齐。 |
-| **Windows 本地 2× 超分** | `超分` 与 `模型管理` | **桌面开发版已验证** | 默认 Real-ESRGAN。图片可选 Kandinsky、SeedVR2、HYPIR，视频可选 FlashVSR+、ReCaVSR。尚未发布，未接入预设、工作流或 CLI。 |
 
 ---
 
@@ -133,23 +104,3 @@ Starcode 0.6.11 状态为 ready，分页面核对到 7 份文档、32 个章节�
 - RTX 5060 Ti 16 GB 原生 Windows 五款小样本均通过。三款图片检查透明度与保护区。两款视频检查 31 帧、PTS 及逐包 AAC 哈希。SeedVR2 和 FlashVSR+ 另验启动后取消。Real-ESRGAN 图片和八帧视频回归通过。
 - TypeScript、Vite、Rust 桌面调试构建通过。前端 138 项，Rust 桌面 65 项通过，9 项默认忽略。另跑模型配置联网测试和本机状态检测。Vite 仍提示部分资源超过 500 kB。
 - 运行环境与逐款实测见[独立超分验收记录](docs/modules/upscale-standalone.md)。
-
-## 6. 下一步优先级
-
-### P0 — 收口当前工作区与版本基线一致性
-1. **超分辨率模块验收与收口**：
-   - 补测干净环境完整下载、运行中取消、较大图和低显存失败路径。
-   - 补测长视频、4K、切镜和变帧率，在其他显卡上复核门槛。
-2. **修复小范围版本漂移**：
-   - 补齐 `docs/releases/v2.2.9.md`；同步 `README.md` 顶部发布版本链接与 `app/src/App.tsx` 中 `FALLBACK_APP_VERSION`（当前仍显示 `2.2.8`）。
-   - 更新 `verification.md`，补录 `v2.2.9` 与超分模块验证证据。
-
-### P1 — 超分模块体验增强与生态打通
-1. **流式进度**：现有模型下载、校验及推理阶段通过 model-progress 回传。后续细化 CUDA 分块与时序视频进度。
-2. **超分纳入预设系统、流程画布与 Agent CLI**：评估新增第 12 类预设 `upscale`、在 `WorkflowEditor` 增加超分节点（支持“超分 → 统一转码压缩”流水线）、以及在 `agent-core`/`shadowencoder-cli` 开放非破坏性超分任务。
-3. **4K 资源验证**：验证缓存与解码分段策略、音画保真和取消，持续保留轻量本地 ONNX。
-
-### P2 — 架构健康度与工程技术债清理
-1. **拆分 `app/src-tauri/src/main.rs`（当前 6,293 行）**：按模块逐步拆出 `media_runner.rs`、`dit_backup.rs`、`output_path.rs`、`probes.rs` 等子模块，降低编译与审查成本。
-2. **优化前端 Bundle 体积**：消除 Vite 构建长期存在的单 JS chunk > 500 kB 警告（按 Tab 或 `@xyflow/react` 合理拆包）。
-3. **补建 CI 自动化验证**：当前仓库无 GitHub Actions 工作流，后续可接入 Windows Runner 自动跑前端单测、Rust 单测与协议/Skill 契约测试。
