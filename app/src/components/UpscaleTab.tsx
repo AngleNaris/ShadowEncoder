@@ -1,6 +1,9 @@
-// Windows 超分辨率工作页 —— 接入共享素材队列、ComfyUI 模型检测/一键安装、Wave 1B 实时进度、文字保护与预览手绘固定文字区
+// Windows 超分辨率工作页 —— 接入共享素材队列、本地模型检测与安装、 实时进度、文字保护与预览手绘固定文字区
+import { mediaPanels } from '../lib/desktopBindings';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as ui from './ui';
+import { PresetManager, imageOptionFields } from './presetSystem';
+import { SegmentedSwitch } from './AlphaControls';
 import VideoPlayer, { type CropRectResult, type VideoPlayerHandle } from './VideoPlayer';
 import {
   ProcessButtons,
@@ -10,6 +13,7 @@ import {
   ToolWorkspace,
   fileLogEvent,
   resolveTaskMediaFiles,
+  useAgentMediaExport,
   useActiveMedia,
   useResultView,
   useTaskRunner,
@@ -20,6 +24,7 @@ import {
   IconImport,
   IconLock,
   IconUnlock,
+  IconModels,
   IconUpdate,
   IconUpscale,
 } from './icons';
@@ -27,6 +32,7 @@ import {
   DEFAULT_OUTPUT_FORM,
   OutputLocationGroup,
   toOutputSettings,
+  normalizeOutputForm,
   type OutputFormState,
 } from './OutputSettings';
 import { useFileList } from '../lib/fileListContext';
@@ -45,12 +51,16 @@ import {
 import {
   evaluateUpscaleTargetReadiness,
   filterUpscaleModelsByKind,
+  imageOptions,
   formatUpscaleProgressDetail,
   normalizeTextRect,
   resolveUpscaleModelSelection,
   subscribeUpscaleProgress,
   upscaleDownload,
+  upscaleFactor,
+  upscaleSuffix,
   upscaleRun,
+  upscaleResult,
   upscaleStatus,
   type UpscaleModelKind,
   type UpscaleModelStatus,
@@ -88,24 +98,6 @@ function imageMimeFor(path: string): string {
     case 'ico': return 'image/x-icon';
     default: return '';
   }
-}
-
-function formatGpuLabel(raw: string): string {
-  const cleaned = raw
-    .replace(/^cuda:\d+\s+/i, '')
-    .replace(/\s*:\s*cudaMalloc\w*$/i, '')
-    .replace(/\s*:\s*native$/i, '')
-    .replace(/,\s*(\d+(?:\.\d+)?)\s*MiB\b/gi, (_, mib) => {
-      const gib = Number(mib) / 1024;
-      return Number.isFinite(gib) && gib > 0 ? ` · ${gib.toFixed(1)} GiB` : '';
-    })
-    .trim();
-  return cleaned || raw;
-}
-
-function formatVramGiB(bytes: number | null | undefined): string {
-  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '';
-  return `${(bytes / (1024 ** 3)).toFixed(1)} GiB 可用`;
 }
 
 function formatTextRectStatus(
@@ -154,7 +146,91 @@ function resizeBox(current: Box, point: { x: number; y: number }, bounds: Box, m
   };
 }
 
+type ViewMode = 'original' | 'split' | 'result';
+
+function ImageCompare({ source, output, split, bounds, onSize }: {
+  onSize: (size: string) => void;
+  source: string; output: string; split: boolean; bounds: Box;
+}) {
+  const stage = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ x: number; y: number; divider: boolean } | null>(null);
+  const [cut, setCut] = useState(50);
+  const [loaded, setLoaded] = useState<'pending' | 'ready' | 'error'>('pending');
+  const [view, setView] = useState({ zoom: 1, x: 0, y: 0 });
+  const { w, h } = bounds;
+  const limit = useCallback((zoom: number, x: number, y: number) => {
+    const box = stage.current!;
+    const dx = Math.max(0, (w * zoom - box.clientWidth) / 2);
+    const dy = Math.max(0, (h * zoom - box.clientHeight) / 2);
+    return { zoom, x: clamp(x, -dx, dx), y: clamp(y, -dy, dy) };
+  }, [w, h]);
+
+  useEffect(() => {
+    const box = stage.current!;
+    const zoom = (event: WheelEvent) => {
+      event.preventDefault();
+      const area = box.getBoundingClientRect();
+      const x = event.clientX - area.left - area.width / 2;
+      const y = event.clientY - area.top - area.height / 2;
+      setView(prev => {
+        const next = clamp(prev.zoom * Math.exp(-event.deltaY * 0.002), 1, 32);
+        return limit(next, x - (x - prev.x) * next / prev.zoom, y - (y - prev.y) * next / prev.zoom);
+      });
+    };
+    box.addEventListener('wheel', zoom, { passive: false });
+    return () => box.removeEventListener('wheel', zoom);
+  }, [limit]);
+
+  const transform = `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`;
+  const dividing = split && loaded === 'ready';
+  return (
+    <div className="se-compare" ref={stage} style={{ cursor: view.zoom > 1 ? 'grab' : 'default' }}
+      onDoubleClick={() => { setCut(50); setView({ zoom: 1, x: 0, y: 0 }); }}
+      onPointerDown={e => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        drag.current = { x: e.clientX - view.x, y: e.clientY - view.y, divider: !!(e.target as Element).closest('[role="slider"]') };
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={e => {
+        e.stopPropagation();
+        const start = drag.current;
+        if (!start) return;
+        if (start.divider) {
+          const area = e.currentTarget.getBoundingClientRect();
+          setCut(clamp((e.clientX - area.left) / area.width * 100, 0, 100));
+        } else setView(limit(view.zoom, e.clientX - start.x, e.clientY - start.y));
+      }}
+      onLostPointerCapture={() => { drag.current = null; }}>
+      {dividing && <div className="se-compare-layer" style={{ clipPath: `inset(0 ${100 - cut}% 0 0)` }}>
+        <img className="se-upscale-preview-img" alt="原图" src={source} style={{ transform }} />
+      </div>}
+      <div className="se-compare-layer" style={{ clipPath: dividing ? `inset(0 0 0 ${cut}%)` : undefined }}>
+        <img className="se-upscale-preview-img" alt="超分结果" src={mediaPreviewUrl(output)} style={{ transform, visibility: loaded === 'ready' ? 'visible' : 'hidden' }}
+          onLoad={e => {
+            onSize(`${e.currentTarget.naturalWidth}×${e.currentTarget.naturalHeight}`);
+            setLoaded('ready');
+          }} onError={() => setLoaded('error')} />
+      </div>
+      {dividing && <div role="slider" className="se-compare-handle" tabIndex={0} aria-label="原图与超分结果分界"
+        aria-valuenow={Math.round(cut)} aria-valuemin={0} aria-valuemax={100} style={{ left: `${cut}%` }}
+        onKeyDown={e => {
+          const values: Record<string, number> = { ArrowLeft: cut - 1, ArrowRight: cut + 1, Home: 0, End: 100 };
+          if (!(e.key in values)) return;
+          e.preventDefault();
+          setCut(clamp(values[e.key], 0, 100));
+        }} />}
+      {loaded !== 'ready' && <div className="se-player-overlay">
+        <span className="se-player-hint">{loaded === 'error' ? '无法读取超分结果，请检查输出文件' : '正在加载超分结果…'}</span>
+      </div>}
+    </div>
+  );
+}
+
 function UpscaleImagePreview({
+  result,
+  mode,
+  factor,
   filePath,
   rect,
   locked,
@@ -162,7 +238,10 @@ function UpscaleImagePreview({
   onRectChange,
   onDimensionsChange,
 }: {
+  result?: string;
+  mode: ViewMode;
   filePath: string;
+  factor: number;
   rect: number[];
   locked: boolean;
   disabled: boolean;
@@ -186,6 +265,8 @@ function UpscaleImagePreview({
   const [cursor, setCursor] = useState<React.CSSProperties['cursor']>('default');
   const [error, setError] = useState<string | null>(null);
 
+  const [resultSize, setResultSize] = useState('');
+  useEffect(() => setResultSize(''), [result]);
   const isScaledFallback = fallbackStage === 'ffmpeg';
 
   const revokeBlob = useCallback(() => {
@@ -310,7 +391,8 @@ function UpscaleImagePreview({
     };
   }, [bounds, draftBox, rect]);
 
-  const canEdit = Boolean(bounds && !locked && !disabled);
+  const comparing = !!result && mode !== 'original';
+  const canEdit = Boolean(bounds && !locked && !disabled && !comparing);
 
   const getStagePoint = (event: React.PointerEvent, clampOutside: boolean) => {
     const stage = stageRef.current;
@@ -467,6 +549,7 @@ function UpscaleImagePreview({
         {src && fallbackStage !== 'failed' && (
           <img
             className="se-upscale-preview-img"
+            style={{ visibility: comparing ? 'hidden' : undefined }}
             src={src}
             alt={filename}
             draggable={false}
@@ -481,7 +564,10 @@ function UpscaleImagePreview({
             onError={handleImageError}
           />
         )}
-        {visibleBox && visibleBox.w > 0 && visibleBox.h > 0 && (
+        {comparing && src && result && bounds && (
+          <ImageCompare key={result} source={src} onSize={setResultSize} output={result} split={mode === 'split'} bounds={bounds} />
+        )}
+        {!comparing && visibleBox && visibleBox.w > 0 && visibleBox.h > 0 && (
           <div
             className={`se-crop-box${locked || disabled ? ' locked' : ''}`}
             style={{
@@ -514,14 +600,16 @@ function UpscaleImagePreview({
       <div className="se-player-controls se-upscale-image-bar">
         <span className="se-upscale-image-meta" title={filePath}>
           {filename}
-          {natural
+          {comparing
+            ? (resultSize ? ` · 超分 ${resultSize}` : '')
+            : natural
             ? (isScaledFallback
-              ? ' · 缩略预览（超分仍按原图 2× 处理）'
-              : ` · ${natural.width}×${natural.height} → ${natural.width * 2}×${natural.height * 2}`)
+              ? ` · 缩略预览（按原图 ${factor}× 处理）`
+              : ` · ${natural.width}×${natural.height} → ${natural.width * factor}×${natural.height * factor}`)
             : ''}
         </span>
         <span className="se-upscale-image-hint">
-          {locked
+          {comparing ? '滚轮缩放 · 拖动平移 · 双击复位' : locked
             ? (rect.length === 4 ? '文字区域已锁定' : '区域已锁定')
             : rect.length === 4
               ? (boxPixelLabel ? `文字区域 ${boxPixelLabel}` : '已框选文字区域')
@@ -532,7 +620,8 @@ function UpscaleImagePreview({
   );
 }
 
-export function UpscaleTab() {
+export function UpscaleTab({ onManageModels }: { onManageModels: () => void }) {
+  useAgentMediaExport('upscale');
   const fl = useFileList();
   const t = useTaskRunner();
   const playerRef = useRef<VideoPlayerHandle>(null);
@@ -544,15 +633,15 @@ export function UpscaleTab() {
   const [statusError, setStatusError] = useState<string | null>(null);
   const [downloadingModel, setDownloadingModel] = useState<string | null>(null);
 
-  const [imageModel, setImageModel] = useState('');
-  const [videoModel, setVideoModel] = useState('');
-  const userPickedImageModelRef = useRef(false);
-  const userPickedVideoModelRef = useRef(false);
+  const [modelId, setModelId] = useState('');
+  const [videoModelId, setVideoModelId] = useState('');
+  const [imageSettings, setImageSettings] = useState<Record<string, any>>({});
+  const [factors, setFactors] = useState({ image: 2, video: 2 });
   const [output, setOutput] = useState<OutputFormState>(() => ({ ...DEFAULT_OUTPUT_FORM }));
   const setOutputField = useCallback((key: keyof OutputFormState, value: string) => {
     setOutput((current) => ({ ...current, [key]: value }));
   }, []);
-  const [autoText, setAutoText] = useState(true);
+  const [autoText, setAutoText] = useState(false);
   // 按文件路径隔离手绘固定文字区，避免切换文件/图片↔视频时互相串台或被播放器重置覆盖
   const [textRectsByPath, setTextRectsByPath] = useState<Record<string, number[]>>({});
   const [applyRectToBatch, setApplyRectToBatch] = useState(false);
@@ -561,9 +650,27 @@ export function UpscaleTab() {
 
   const activePath = fl.activePath ?? '';
   const activePathRef = useRef(activePath);
-  const prevVideoPathRef = useRef('');
+  const [, refreshResult] = useState(0);
+  useEffect(() => {
+    const refresh = () => refreshResult(n => n + 1);
+    window.addEventListener('upscale-result', refresh);
+    return () => window.removeEventListener('upscale-result', refresh);
+  }, []);
+  const result = upscaleResult(activePath);
+  const [view, setView] = useState<{ input: string; output: string; mode: ViewMode; time: number }>();
+  const currentView = view?.input === activePath && view.output === result ? view : undefined;
+  const mode = currentView?.mode ?? (result && isImagePath(activePath) ? 'split' : 'original');
+  const videoPath = mode === 'result' && result ? result : activePath;
+  const videoReady = useRef(false);
+  const selectView = (next: ViewMode) => {
+    if (!result || next === mode) return;
+    const time = videoReady.current ? playerRef.current?.getCurrentTime() : currentView?.time;
+    videoReady.current = false;
+    setView({ input: activePath, output: result, mode: next, time: time ?? 0 });
+  };
   useEffect(() => {
     activePathRef.current = activePath;
+    videoReady.current = false;
     // 切换文件后若新文件未框选，自动解除锁定避免卡在锁定态
     setRectLocked(false);
   }, [activePath]);
@@ -607,55 +714,41 @@ export function UpscaleTab() {
     const fallbackPath = fl.selectedPaths.find(isVisualMediaPath) ?? fl.allPaths.find(isVisualMediaPath);
     if (fallbackPath && isVideoPath(fallbackPath)) return 'video';
     if (fallbackPath && isImagePath(fallbackPath)) return 'image';
-    if (!imageModel && videoModel) return 'video';
     return 'image';
-  }, [activeIsImage, activeIsVideo, fl.allPaths, fl.selectedPaths, imageModel, videoModel]);
+  }, [activeIsImage, activeIsVideo, fl.allPaths, fl.selectedPaths]);
 
   const outputPreviewExtension = previewKind === 'video' ? 'mkv' : 'png';
-  const outputPreviewModelId = previewKind === 'video' ? videoModel : imageModel;
-  const outputPreviewSuffix = outputPreviewModelId ? `_${outputPreviewModelId}_2x` : '_2x';
 
   const refreshStatus = useCallback(async () => {
     setStatusLoading(true);
     setStatusError(null);
     try {
-      const next = await upscaleStatus('');
+      const next = await upscaleStatus();
       setStatus(next);
-      setImageModel((current) => resolveUpscaleModelSelection(
-        next.models,
-        'image',
-        current,
-        userPickedImageModelRef.current,
-      ));
-      setVideoModel((current) => resolveUpscaleModelSelection(
-        next.models,
-        'video',
-        current,
-        userPickedVideoModelRef.current,
-      ));
+      setModelId(current => resolveUpscaleModelSelection(next.models, 'image', current, true));
+      setVideoModelId(current => resolveUpscaleModelSelection(next.models, 'video', current, true));
     } catch (error: any) {
       const message = String(error?.message || error || '无法检测超分环境');
       setStatusError(message);
       setStatus(null);
-      setImageModel('');
-      setVideoModel('');
+      setModelId('');
+      setVideoModelId('');
     } finally {
       setStatusLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void refreshStatus();
+    const refresh = () => { void refreshStatus(); };
+    refresh();
+    window.addEventListener('ai-models-changed', refresh);
+    return () => window.removeEventListener('ai-models-changed', refresh);
   }, [refreshStatus]);
 
   const connected = Boolean(!statusError && status && status.connected !== false);
-  const connectionMessage = statusError || (status && status.connected === false ? (status.reason || '请先启动本机 ComfyUI，监听 127.0.0.1:8000 或 8188') : null);
+  const connectionMessage = statusError || (status && status.connected === false ? (status.reason || '请在设置的「模型管理」中安装共享推理环境') : null);
 
   const models = status?.models ?? [];
-  const modelMap = useMemo(
-    () => new Map<string, UpscaleModelStatus>(models.map((item) => [item.id, item])),
-    [models],
-  );
   const imageModels = useMemo(
     () => filterUpscaleModelsByKind(models, 'image'),
     [models],
@@ -664,14 +757,16 @@ export function UpscaleTab() {
     () => filterUpscaleModelsByKind(models, 'video'),
     [models],
   );
-  const selectedImageModelInfo = useMemo(
-    () => (imageModel ? imageModels.find((item) => item.id === imageModel) ?? null : null),
-    [imageModel, imageModels],
-  );
-  const selectedVideoModelInfo = useMemo(
-    () => (videoModel ? videoModels.find((item) => item.id === videoModel) ?? null : null),
-    [videoModel, videoModels],
-  );
+  const selectedImageModelInfo = imageModels.find(item => item.id === modelId) ?? null;
+  const selectedVideoModelInfo = videoModels.find(item => item.id === videoModelId) ?? null;
+  const previewModel = previewKind === 'image' ? selectedImageModelInfo : selectedVideoModelInfo;
+  const imageScale = upscaleFactor(selectedImageModelInfo, factors.image);
+  const videoScale = upscaleFactor(selectedVideoModelInfo, factors.video);
+  const [presetName, setPresetName] = useState('');
+  const nativeOptions: Record<string, any> = imageOptions(modelId, imageSettings);
+  const presetParams = { ...nativeOptions, imageModel: modelId, videoModel: videoModelId, imageScale, videoScale, autoText,
+    ...(textRect.length ? { textRect, applyRectToBatch } : {}), ...output };
+  const outputPreviewSuffix = upscaleSuffix(previewModel, previewKind === 'image' ? imageScale : videoScale);
   const hasAnyReadyModel = useMemo(
     () => connected && models.some((item) => item.compatible && item.installed),
     [connected, models],
@@ -705,13 +800,8 @@ export function UpscaleTab() {
 
   const installModel = (modelId: string, label: string, kind?: UpscaleModelKind) => {
     if (t.running || !connected) return;
-    if (kind === 'image') {
-      userPickedImageModelRef.current = true;
-      setImageModel(modelId);
-    } else if (kind === 'video') {
-      userPickedVideoModelRef.current = true;
-      setVideoModel(modelId);
-    }
+    if (kind === 'image') setModelId(modelId);
+    if (kind === 'video') setVideoModelId(modelId);
     setResultView('logs');
     void t.start(async () => {
       setDownloadingModel(modelId);
@@ -730,7 +820,7 @@ export function UpscaleTab() {
         if (status?.modelDir) {
           t.appendLog(`目标模型目录：${status.modelDir}`);
         }
-        await upscaleDownload(status?.modelDir ?? '', modelId);
+        await upscaleDownload(modelId);
         if (t.isCancelled()) return;
         t.setProgress(100);
         t.setPass(1);
@@ -744,17 +834,12 @@ export function UpscaleTab() {
   };
 
   const handleVideoCropChange = useCallback((crop: CropRectResult) => {
-    const currentPath = activePathRef.current;
-    // VideoPlayer 切换视频源时会自动派发一次 {0,0,0,0} 清空事件，忽略这次切换噪声避免覆盖已保存的框
+    // Ignore the reset fired by the player while switching between files.
+    if (!videoReady.current) return;
     if (crop.w <= 0 || crop.h <= 0) {
-      if (prevVideoPathRef.current !== currentPath) {
-        prevVideoPathRef.current = currentPath;
-        return;
-      }
       setActiveTextRect([]);
       return;
     }
-    prevVideoPathRef.current = currentPath;
     const dims = playerRef.current?.getMediaDimensions() ?? (
       activeVideo.info && activeVideo.info.width > 0 && activeVideo.info.height > 0
         ? { width: activeVideo.info.width, height: activeVideo.info.height }
@@ -776,60 +861,77 @@ export function UpscaleTab() {
   };
 
   const runBatch = (targets: string[]) => {
+    if (t.running) return;
     const rectSnapshot = { ...textRectsByPath };
     const sharedBatchRect = applyRectToBatch ? normalizeTextRect(textRect) : [];
-    const selectedImageModel = imageModel;
-    const selectedVideoModel = videoModel;
-    const resolvedModelDir = status?.modelDir ?? '';
-    const outputSettings = toOutputSettings(output);
+    const outputSettings = toOutputSettings(output, presetName);
     const protectText = autoText;
-    const snapshotModelMap = new Map(modelMap);
     const snapshotImageModels = [...imageModels];
     const snapshotVideoModels = [...videoModels];
 
     void t.start(async () => {
+      t.setDetail('正在读取素材列表');
       const files = await resolveTaskMediaFiles(
         fl.resolveLeafPaths,
         targets,
         isVisualMediaPath,
         t.appendLog,
       );
-      if (files.length === 0) return;
+      if (t.isCancelled()) return;
+      if (!files.length) throw new Error('没有可处理的图片或视频');
 
       let ok = 0;
       let bad = 0;
       const outputs: string[] = [];
       let activeIndex = 0;
       let activePrefix = '';
+      let stage = '';
+      let started = Date.now();
+      let lastError = '';
+      let activeFile = '';
+      let lastStage = '';
 
       const unlisten = await subscribeUpscaleProgress((event) => {
         if (t.isCancelled()) return;
-        if (event.operation !== 'run') return;
+        if (event.operation !== 'run' || (event.sourcePath && event.sourcePath !== activeFile)) return;
         const pct = typeof event.percent === 'number' && Number.isFinite(event.percent)
           ? Math.max(0, Math.min(100, event.percent))
           : 0;
         const overall = Math.round(((activeIndex + pct / 100) / files.length) * 100);
         t.setProgress(Math.min(99, overall));
         if (activePrefix) {
-          t.setDetail(formatUpscaleProgressDetail(event, activePrefix));
+          stage = formatUpscaleProgressDetail(event, `${activeIndex + 1}/${files.length}`);
+          const label = event.detail?.split(' · ')[0]?.replace(/ \d+\/\d+$/, '');
+          if (label && label !== lastStage) {
+            lastStage = label;
+            t.appendLog(label);
+          }
+          t.setDetail(stage);
         }
       });
 
+      const timer = window.setInterval(() => {
+        if (stage && !t.isCancelled()) t.setDetail(`${stage} · ${Math.floor((Date.now() - started) / 1000)} 秒`);
+      }, 1000);
       try {
         for (let i = 0; i < files.length; i += 1) {
           if (t.isCancelled()) break;
           activeIndex = i;
           const file = files[i];
+          activeFile = file;
+          lastStage = '';
+          started = Date.now();
           const isVideo = isVideoPath(file);
           const kindLabel = isVideo ? '视频' : '图片';
-          const modelId = isVideo ? selectedVideoModel : selectedImageModel;
-          const modelInfo = modelId ? snapshotModelMap.get(modelId) : undefined;
-          const modelLabel = modelInfo?.label || modelId || `${kindLabel}模型`;
+          const modelInfo = isVideo ? selectedVideoModelInfo : selectedImageModelInfo;
+          const scale = isVideo ? videoScale : imageScale;
+          const modelLabel = modelInfo?.suffix ? `${modelInfo.label} ${scale}×` : modelInfo?.label || `${kindLabel}模型`;
           const fileName = file.split(/[/\\]/).pop() || file;
           activePrefix = `(${i + 1}/${files.length}) ${modelLabel} · ${fileName}`;
 
           t.appendLog(fileLogEvent('file_start', file, i, files.length, 'normal', `使用 ${modelLabel} 超分`));
-          t.setDetail(activePrefix);
+          stage = '正在读取素材信息 · ' + activePrefix;
+          t.setDetail(stage);
           t.setProgress(Math.round((i / files.length) * 100));
 
           if (!modelInfo) {
@@ -861,8 +963,9 @@ export function UpscaleTab() {
           const fileRect = normalizeTextRect(rectSnapshot[file] ?? sharedBatchRect);
           try {
             const outputPath = await upscaleRun({
-              modelDir: resolvedModelDir,
               model: modelInfo.id,
+              imageOptions: nativeOptions,
+              scale,
               input: file,
               output: outputSettings,
               autoText: protectText,
@@ -878,19 +981,22 @@ export function UpscaleTab() {
             if (t.isCancelled()) break;
             bad += 1;
             t.setFail(bad);
-            t.appendLog(`[FAIL] ${file}: ${error?.message || error}`);
+            lastError = String(error?.message || error);
+            t.appendLog(`[FAIL] ${file}: ${lastError}`);
             t.appendLog(fileLogEvent('file_end', file, i, files.length, 'fail', '超分失败'));
           }
           if (t.isCancelled()) break;
         }
       } finally {
+        window.clearInterval(timer);
         unlisten();
       }
 
       if (!t.isCancelled()) t.setProgress(100);
       t.setOutputPaths(outputs);
+      if (ok && !bad && !t.isCancelled() && files.includes(activePathRef.current)) setResultView('preview');
       if (bad > 0 && ok === 0 && !t.isCancelled()) {
-        throw new Error(`全部失败 (${bad})`);
+        throw new Error(lastError || `全部失败 (${bad})`);
       }
     });
   };
@@ -902,6 +1008,8 @@ export function UpscaleTab() {
     selectedModel: UpscaleModelStatus | null,
     onSelect: (modelId: string) => void,
   ) => {
+    const scales = selectedModel?.scales ?? [2];
+    const currentScale = kind === 'image' ? imageScale : videoScale;
     const options: ui.ComboBoxOption[] = list.map((model) => {
       const isDownloading = downloadingModel === model.id;
       const statusTag = isDownloading
@@ -912,11 +1020,15 @@ export function UpscaleTab() {
             ? '已安装'
             : '可安装';
       return {
-        label: model.label,
+        label: model.scales?.length === 1 ? model.label.replace(/ \d+×$/, '') : model.label,
         value: model.id,
         tags: [statusTag],
         disabled: !model.compatible,
-        description: !model.compatible && model.reason ? model.reason : undefined,
+        description: model.downloadReason || model.reason || [
+          model.scales && model.scales.length > 1 && model.scales.map(n => `${n}×`).join(' / '),
+          model.kind === 'video' && (model.suffix ? '多帧增强，保留原声和字幕' : '逐帧增强'),
+          model.requirements,
+        ].filter(Boolean).join(' · '),
       };
     });
     const incompatibleModels = connected
@@ -924,12 +1036,12 @@ export function UpscaleTab() {
       : [];
     const isDownloadingSelected = Boolean(selectedModel && downloadingModel === selectedModel.id);
     const canInstallSelected = Boolean(
-      connected && selectedModel && selectedModel.compatible && !selectedModel.installed,
+      connected && selectedModel && selectedModel.compatible && !selectedModel.downloadReason && !selectedModel.installed,
     );
     const placeholder = statusLoading && !status
-      ? '正在检测模型...'
+      ? '正在检测模型…'
       : !connected
-        ? '连接 ComfyUI 后可选'
+        ? '安装运行环境后可选'
         : list.length === 0
           ? '暂无模型'
           : '暂无可用模型';
@@ -939,28 +1051,69 @@ export function UpscaleTab() {
         <ui.FieldGrid tight>
           <ui.FieldLabel>{label}</ui.FieldLabel>
           <ui.ComboBox
+            ariaLabel={`${label}模型`}
             value={selectedModel?.id ?? ''}
             options={options}
             onChange={(next) => onSelect(String(next))}
             disabled={t.running || !connected || list.length === 0}
             placeholder={placeholder}
           />
+          {selectedModel && (
+            <>
+              <ui.FieldLabel>倍率</ui.FieldLabel>
+              <ui.AnimatedSwitch className="se-upscale-scale" transitionKey={scales.join(',')}>
+                {scales.length === 1 ? (
+                  <span className="se-upscale-scale-fixed" aria-label={`${label}倍率固定为 ${scales[0]} 倍`}>{scales[0]}×（固定）</span>
+                ) : (
+                  <SegmentedSwitch
+                    compact
+                    ariaLabel={`${label}倍率`}
+                    value={String(currentScale)}
+                    disabled={t.running}
+                    options={scales.map(n => ({
+                      value: String(n),
+                      label: `${n}×`,
+                      title: n === 1 ? '原尺寸增强' : `宽高放大至原图的 ${n} 倍`,
+                    }))}
+                    onChange={value => setFactors(prev => ({ ...prev, [kind]: Number(value) }))}
+                  />
+                )}
+              </ui.AnimatedSwitch>
+            </>
+          )}
         </ui.FieldGrid>
 
-        {canInstallSelected && selectedModel && (
-          <div className="se-upscale-model-action-row">
+        {kind === 'image' && (
+          <ui.AnimatedFieldGrid tight rows={imageOptionFields.filter(field => field.key in nativeOptions).map(field => {
+            const { key, label } = field;
+            const value = nativeOptions[key];
+            const change = (v: string | number) => setImageSettings(prev => ({ ...prev, [key]: v }));
+            return { id: key, content: <>
+              <ui.FieldLabel>{label}</ui.FieldLabel>
+              {field.kind === 'select' ? (
+                <ui.ComboBox ariaLabel={label} value={value} options={field.options!} onChange={change} disabled={t.running} />
+              ) : field.kind === 'number' ? (
+                <ui.NumberField value={value} min={field.min!} max={field.max!} step={field.step} decimals={2} onChange={change} disabled={t.running} />
+              ) : (
+                <input aria-label={label} value={value} placeholder="可选" onChange={e => change(e.target.value)} disabled={t.running} />
+              )}
+            </> };
+          })} />
+        )}
+        <ui.AnimatedCollapse open={canInstallSelected}>
+          {selectedModel && <div className="se-upscale-model-action-row">
             <span className="se-upscale-model-action-note">
-              {isDownloadingSelected ? '正在下载并校验权重...' : '该模型尚未安装'}
+              {selectedModel.requirements}
             </span>
             <ui.Button
               icon={<IconImport size={14} />}
               disabled={t.running || statusLoading}
               onClick={() => installModel(selectedModel.id, selectedModel.label, selectedModel.kind)}
             >
-              {isDownloadingSelected ? '安装中...' : '一键安装'}
+              {isDownloadingSelected ? '下载并校验中…' : '下载模型'}
             </ui.Button>
-          </div>
-        )}
+          </div>}
+        </ui.AnimatedCollapse>
 
         {!selectedModel && incompatibleModels.length > 0 && (
           <div className="se-upscale-model-reason" role="status">
@@ -985,7 +1138,7 @@ export function UpscaleTab() {
   const envBadgeText = statusLoading
     ? '检测中'
     : !connected
-      ? '未连接'
+      ? '环境缺失'
       : hasAnyReadyModel
         ? '已就绪'
         : models.some((m) => m.compatible)
@@ -995,14 +1148,68 @@ export function UpscaleTab() {
   const textModelState = status?.textModel?.state ?? (connected ? 'missing' : 'unknown');
   const textModelReady = Boolean(status?.textModel?.ready);
   const isDownloadingText = downloadingModel === 'text';
-  const vramLabel = formatVramGiB(status?.vramFree);
   const canLockRect = textRect.length === 4 && !t.running;
+  useEffect(() => {
+    mediaPanels.upscale = (action, args) => {
+      if (action === 'preview compare') {
+        const value = args[0];
+        if (value === 'status') return { input: activePath, output: result ?? null, mode };
+        if (!result || !['original', 'result', ...(activeIsImage ? ['split'] : [])].includes(value)) {
+          throw new Error('请先完成超分，分割对比仅支持图片');
+        }
+        selectView(value as ViewMode);
+        setResultView('preview');
+        return { accepted: true };
+      }
+      if (action === 'preview region-status') return { activePath, textRect, rectLocked, applyRectToBatch };
+      if (!activeIsImage && !activeIsVideo) throw new Error('请先选择图片或视频');
+      if (args.length === 1 && (!canLockRect || !['true','false'].includes(args[0]))) throw new Error('请先指定区域并使用 true 或 false');
+      switch (action) {
+        case 'preview region': {
+          const [x, y, w, h] = args.map(Number);
+          const rect = normalizeTextRect([x, y, w, h]);
+          if (rectLocked || !rect.length || x < 0 || y < 0 || x+w > 1 || y+h > 1) throw new Error('区域已锁定或超出归一化范围');
+          selectView('original');
+          setActiveTextRect(rect);
+          break;
+        }
+        case 'preview region-clear': clearTextRect(); break;
+        case 'preview region-lock': setRectLocked(args[0] === 'true'); break;
+        case 'preview region-batch': setApplyRectToBatch(args[0] === 'true'); break;
+        default: throw new Error('未知区域操作');
+      }
+      return { accepted: true };
+    };
+    return () => { delete mediaPanels.upscale; };
+  });
 
   return (
     <ToolWorkspace
-      taskFailure={t.error ? { message: t.error, logs: t.logs, onClose: t.clearError } : undefined}
       params={
         <>
+          <PresetManager type="upscale" currentParams={presetParams} initialValues={presetParams}
+            onApply={(p, name) => {
+              setPresetName(name ?? '');
+              setModelId(p.imageModel || resolveUpscaleModelSelection(models, 'image', '', false));
+              setVideoModelId(p.videoModel || resolveUpscaleModelSelection(models, 'video', '', false));
+              setImageSettings(imageOptions(p.imageModel, p));
+              setFactors({ image: p.imageScale ?? 2, video: p.videoScale ?? 2 });
+              setAutoText(!!p.autoText);
+              if (Array.isArray(p.textRect)) {
+                setActiveTextRect(p.textRect);
+                setApplyRectToBatch(p.applyRectToBatch === true);
+              }
+              setOutput(normalizeOutputForm(p));
+            }}
+            fieldOptions={(key, form) => {
+              const list = key.startsWith('image') ? imageModels : videoModels;
+              const modelKey = key.startsWith('image') ? 'imageModel' : 'videoModel';
+              if (key === modelKey) return [{ value: '', label: '自动选择' },
+                ...list.map(m => ({ label: m.label, value: m.id, disabled: !m.compatible }))];
+              if (key.endsWith('Scale')) return (list.find(m => m.id === form[modelKey])?.scales ?? [2])
+                .map(value => ({ value, label: `${value}×` }));
+            }}
+          />
           <ui.ParamGroup
             title="运行环境"
             aside={(
@@ -1021,6 +1228,14 @@ export function UpscaleTab() {
                 )}
                 <ui.Button
                   className="se-icon-btn"
+                  icon={<IconModels size={14} />}
+                  title="打开设置中的模型管理"
+                  ariaLabel="模型管理"
+                  disabled={t.running}
+                  onClick={onManageModels}
+                />
+                <ui.Button
+                  className="se-icon-btn"
                   icon={<IconUpdate size={14} />}
                   title="重新检测运行环境"
                   ariaLabel="重新检测运行环境"
@@ -1037,19 +1252,19 @@ export function UpscaleTab() {
                   <ui.FieldGrid tight>
                     <ui.FieldLabel>本机显卡</ui.FieldLabel>
                     <span className="se-upscale-env-val" title={status.gpu}>
-                      {formatGpuLabel(status.gpu)}
+                      {status.gpu}
                     </span>
                   </ui.FieldGrid>
                 )}
               </div>
             ) : (
               <ui.FieldGrid tight>
-                <ui.FieldLabel>推理设备</ui.FieldLabel>
+                <ui.FieldLabel>默认设备</ui.FieldLabel>
                 <span className="se-upscale-env-val" title={status?.gpu || ''}>
                   {statusLoading && !status
                     ? '正在检测...'
                     : (status?.gpu
-                      ? `${formatGpuLabel(status.gpu)}${vramLabel ? ` · ${vramLabel}` : ''}`
+                      ? status.gpu
                       : '未检测到设备')}
                 </span>
                 <ui.FieldLabel>模型目录</ui.FieldLabel>
@@ -1062,12 +1277,12 @@ export function UpscaleTab() {
 
           {activeIsImage && imageDims && (
             <ui.VideoInfo>
-              图片 · {imageDims.width}×{imageDims.height} → {imageDims.width * 2}×{imageDims.height * 2}
+              图片 · {imageDims.width}×{imageDims.height} → {imageDims.width * imageScale}×{imageDims.height * imageScale}
             </ui.VideoInfo>
           )}
           {activeIsVideo && activeVideo.info && (
             <ui.VideoInfo>
-              视频 · {activeVideo.info.width}×{activeVideo.info.height} → {activeVideo.info.width * 2}×{activeVideo.info.height * 2} · {activeVideo.info.fps.toFixed(2)}fps · {formatTime(activeVideo.info.duration)}
+              视频 · {activeVideo.info.width}×{activeVideo.info.height} → {activeVideo.info.width * videoScale}×{activeVideo.info.height * videoScale} · {activeVideo.info.fps.toFixed(2)}fps · {formatTime(activeVideo.info.duration)}
             </ui.VideoInfo>
           )}
 
@@ -1075,24 +1290,12 @@ export function UpscaleTab() {
             <div className="se-upscale-model-picker-list">
               {renderModelSelector(
                 'image',
-                '图片模型',
+                '图片',
                 imageModels,
                 selectedImageModelInfo,
-                (next) => {
-                  userPickedImageModelRef.current = true;
-                  setImageModel(next);
-                },
+                setModelId,
               )}
-              {renderModelSelector(
-                'video',
-                '视频模型',
-                videoModels,
-                selectedVideoModelInfo,
-                (next) => {
-                  userPickedVideoModelRef.current = true;
-                  setVideoModel(next);
-                },
-              )}
+              {renderModelSelector('video', '视频', videoModels, selectedVideoModelInfo, setVideoModelId)}
             </div>
           </ui.ParamGroup>
 
@@ -1113,7 +1316,7 @@ export function UpscaleTab() {
                     </span>
                   ) : textModelState === 'missing' ? (
                     <>
-                      <span className="se-upscale-text-missing">未安装 (2.4 MB)</span>
+                      <span className="se-upscale-text-missing">未安装 (2.3 MB)</span>
                       {connected && (
                         <ui.Button
                           icon={<IconImport size={13} />}
@@ -1125,7 +1328,7 @@ export function UpscaleTab() {
                       )}
                     </>
                   ) : (
-                    <span className="se-upscale-text-unknown">未连接检测</span>
+                    <span className="se-upscale-text-unknown">尚未检测</span>
                   )}
                 </div>
               </div>
@@ -1137,9 +1340,12 @@ export function UpscaleTab() {
                   {formatTextRectStatus(textRect, activeMediaDims)}
                 </span>
               </div>
-              <ui.HintLabel>
-                在右侧预览框选字幕、角标或水印区域；切换素材时各自独立保存。
-              </ui.HintLabel>
+              {result && (mode !== 'original' || resultView !== 'preview') ? (
+                <ui.Button className="se-compare-edit" disabled={t.running} onClick={() => {
+                  setResultView('preview');
+                  selectView('original');
+                }}>{activeIsImage ? '在原图框选' : '在原片框选'}</ui.Button>
+              ) : <ui.HintLabel>在预览中框选字幕、角标或水印，按素材分别保存。</ui.HintLabel>}
               {textRect.length === 4 && (
                 <ui.Checkbox
                   checked={applyRectToBatch}
@@ -1155,7 +1361,7 @@ export function UpscaleTab() {
                   icon={rectLocked ? <IconUnlock size={15} /> : <IconLock size={15} />}
                   disabled={!canLockRect}
                   title={textRect.length === 0 ? '请先在右侧预览框选固定文字区域' : undefined}
-                  onClick={() => setRectLocked((locked) => !locked)}
+                  onClick={() => { selectView('original'); setRectLocked(locked => !locked); }}
                 >
                   {rectLocked ? '解锁区域' : '锁定区域'}
                 </ui.Button>
@@ -1171,6 +1377,7 @@ export function UpscaleTab() {
           </ui.ParamGroup>
 
           <OutputLocationGroup
+            presetName={presetName}
             value={output}
             extension={outputPreviewExtension}
             defaultSuffix={outputPreviewSuffix}
@@ -1211,9 +1418,23 @@ export function UpscaleTab() {
         <ResultViewContent
           value={resultView}
           logs={t.logs}
-          preview={
-            activeIsImage && activePath ? (
+          preview={<div className="se-player se-upscale-stage">
+            <ui.AnimatedCollapse open={!!result}>
+              {result && <SegmentedSwitch<ViewMode> compact ariaLabel="超分预览" value={mode}
+                options={activeIsImage ? [
+                  { value: 'original', label: '原图', title: '查看原图并框选文字区域' },
+                  { value: 'split', label: '对比', title: '左侧原图，右侧超分结果' },
+                  { value: 'result', label: '超分结果' },
+                ] : [
+                  { value: 'original', label: '原片' }, { value: 'result', label: '超分结果' },
+                ]} onChange={selectView} />}
+            </ui.AnimatedCollapse>
+            {activeIsImage && activePath ? (
               <UpscaleImagePreview
+                key={activePath}
+                result={result}
+                mode={mode}
+                factor={imageScale}
                 filePath={activePath}
                 rect={textRect}
                 locked={rectLocked}
@@ -1223,14 +1444,25 @@ export function UpscaleTab() {
               />
             ) : activeIsVideo ? (
               <VideoPlayer
+                key={videoPath}
                 ref={playerRef}
-                src={activeVideo.src}
-                filePath={activeVideo.path}
+                src={mediaPreviewUrl(videoPath)}
+                filePath={videoPath}
                 alphaPreview={!!activeVideo.info?.has_alpha}
-                cropEnabled
+                cropEnabled={mode === 'original'}
+                onMediaReady={() => {
+                  videoReady.current = true;
+                  const player = playerRef.current;
+                  if (currentView?.time) player?.seek(currentView.time);
+                  const size = player?.getMediaDimensions();
+                  if (player && size && mode === 'original' && textRect.length === 4) {
+                    const [x, y, w, h] = textRect;
+                    player.setCropRect({ x: x * size.width, y: y * size.height, w: w * size.width, h: h * size.height });
+                  }
+                }}
                 cropLocked={rectLocked}
                 controlsDisabled={t.running}
-                onCropChange={handleVideoCropChange}
+                onCropChange={mode === 'original' ? handleVideoCropChange : undefined}
               />
             ) : (
               <div className="se-player">
@@ -1243,8 +1475,8 @@ export function UpscaleTab() {
                   </div>
                 </div>
               </div>
-            )
-          }
+            )}
+          </div>}
         />
       }
     />

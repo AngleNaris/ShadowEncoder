@@ -64,8 +64,8 @@ Agent CLI 使外部 AI Agent 能够安全、透明、可撤回地操作正在运
 | Crate / 文件 | 职责 | 关键依赖与约束 |
 | --- | --- | --- |
 | `shadowencoder-agent-protocol` | 协议常量（`PROTOCOL_VERSION = 1`、`MAX_MESSAGE_BYTES = 1 MiB`）、`AgentRequest` / `AgentResponse` / `AgentCommand` / `AgentSnapshot`、12 个错误码、跨平台端点名称生成 | 仅依赖 `serde` / `serde_json`；所有请求结构启用 `#[serde(deny_unknown_fields)]` |
-| `shadowencoder-agent-core` | 唯一权威状态机 `AgentService`、SQLite 持久化（`shadowencoder-agent.sqlite3`）、11 类功能字段 Schema、乐观 revision 校验、幂等 `requestId`、20 步冲突感知撤回日志 | `rusqlite`（bundled）、`md-5`（任务输出哈希校验） |
-| `shadowencoder-cli` | 独立可执行 Sidecar，构建时不链接 GUI/Tauri/libmpv；内嵌完整 Skill Markdown（`include_str!`，当前 Skill `version: 2`）；由 `npm run build:cli` 暂存并经 `bundle.externalBin` 打入分发包 | 仅依赖 `serde_json` + `agent-protocol`；离线支持 `help` / `-h` / `--help` / `--version` |
+| `shadowencoder-agent-core` | 唯一权威状态机 `AgentService`、SQLite 持久化（`shadowencoder-agent.sqlite3`）、13 类功能字段 Schema、乐观 revision 校验、幂等 `requestId`、20 步冲突感知撤回日志 | `rusqlite`（bundled）、`md-5`（任务输出哈希校验） |
+| `shadowencoder-cli` | 独立可执行 Sidecar，构建时不链接 GUI/Tauri/libmpv；内嵌完整 Skill Markdown（`include_str!`，当前 Skill `version: 3`）；由 `npm run build:cli` 暂存并经 `bundle.externalBin` 打入分发包 | 仅依赖 `serde_json` + `agent-protocol`；离线支持 `help` / `-h` / `--help` / `--version` |
 | `app/src-tauri/src/agent_ipc.rs` | GUI 进程内常驻的本机 IPC 服务端线程；提交成功后向前端广播 `shadowencoder://agent-state-changed` 事件 | Windows Named Pipe + 当前用户 SID SDDL；Unix Domain Socket `0700`/`0600` |
 | `app/src/lib/agentApi.ts` & `agentTaskBridge.ts` | 前端 Tauri `agent_request` 桥接、事件订阅及 Agent 发起任务在对应功能页的自动路由与进度回写 | 与 `App.tsx`、`FileListContext`、`PresetStoreProvider`、`TaskRunnerProvider` 协作 |
 
@@ -84,6 +84,14 @@ Agent CLI 使外部 AI Agent 能够安全、透明、可撤回地操作正在运
 <!-- starcode:section protocol-access -->
 ## 3. 协议命令面、CLI 可见性与访问控制边界
 
+运行 `shadowencoder-cli capabilities` 或 `help --json` 可离线读取 [命令目录](../../app/agent-cli/resources/commands.json)，含预览标志、参数顺序、示例与错误建议。`help command model remove --json` 可单独读取子命令。`schema show FUNCTION` 返回实际字段类型、取值、范围、节点和端口。以 `model list` 为准核对已安装模型与支持倍率。
+
+在 `desktop tab upscale` 选择超分页，`source activate PATH` 激活队列中的素材。`preview compare status` 返回输入、最近成功输出与当前模式。`preview compare original` 和 `preview compare result` 切换原素材与超分结果，`preview compare split` 仅用于图片。视频加载后可用 `preview status` 核对秒数和尺寸。
+
+`schema show upscale` 返回图片设置约束。Kandinsky 使用 `kandinskyCreativity`，SeedVR2 使用 `seedColor`、`seedInputNoise`、`seedLatentNoise`，HYPIR 使用 `hypirPrompt`。执行时只传对应模型的选项。
+
+桌面操作包含 `desktop` 工作页与任务状态、`settings` 外观、`group` 分组、`source` 目录树与顺序、`model` 模型管理、`preview` 播放定位与裁剪、`preset` 当前面板、应用、复制、排序、导入导出，以及需确认的备份和流程执行。预设相关操作可切换目标工作页。命名管道只接受 Agent 身份。
+
 ### 3.1 CLI 命令行面 vs 内部协议命令（拆分对照）
 
 1. **CLI 公开子命令（`shadowencoder-cli` 解析器支持）**：
@@ -91,7 +99,7 @@ Agent CLI 使外部 AI Agent 能够安全、透明、可撤回地操作正在运
    - **单项预设修改**：`preset create`（**不要求 `--revision`**）、`preset rename` / `preset set`（仅标量：字符串/数字/JSON 布尔，拒绝数组和对象）/ `preset item-add` / `preset item-remove` / `preset delete`（均须携带 `--revision <n>`）
    - **素材队列管理**：`source add <path>`（单条既有路径、拒绝通配符、**不要求 `--revision`**）、`source remove` / `source select` / `source unselect`（均须携带 `--revision <n>`）
    - **流程编排**：`workflow node-add/node-set/node-remove`、`workflow edge-add/edge-remove`、`workflow script-set --file <path.js>`（均须携带 `--revision <n>`）、`workflow validate`（只读）
-   - **任务执行与撤回**：`task start <function> --preset <preset-id> --scope selected --revision <n>`、`task cancel <task-id>`（**不要求 `--revision`**，且**不写入** 20 步撤回栈）、`undo`（**不要求 `--revision`**）
+   - **任务执行与撤回**：`task start <function> --preset <preset-id> --scope selected|all --revision <n>`、`task cancel <task-id>`（**不要求 `--revision`**，且**不写入** 20 步撤回栈）、`undo`（**不要求 `--revision`**）
 2. **仅内部协议命令（`AgentCommand` 定义，CLI 解析器不提供对应子命令）**：
    - 只读同步：`snapshot`、`events.after`（供 GUI 同步全量快照及 CLI `watch` 底层轮询调用）
    - 写同步：`preset.migrate`、`preset.gui_replace_type`、`source.gui_replace`、`task.gui_update`
@@ -105,9 +113,9 @@ Agent CLI 使外部 AI Agent 能够安全、透明、可撤回地操作正在运
    - `task.cancel` 允许 `Actor::Agent` 与 `Actor::Gui`。
 3. **本机 IPC 传输层访问控制**：Windows Named Pipe 强制 `PIPE_REJECT_REMOTE_CLIENTS` 与仅允许 `SYSTEM` + 当前用户 SID 的 SDDL；Unix Domain Socket 强制目录 `0700`、socket `0600`。传输层用于隔离其他系统用户与远程连接，同一本机用户进程接入后按协议字段中的 `actor` 进入服务端角色校验。
 
-### 3.3 v2.2.9 完整任务支持矩阵（共 11 类）
+### 3.3 v2.2.9 完整任务支持矩阵（共 13 类）
 
-`encode`、`mix`、`check`、`alpha`、`backup`、`workflow`、`screenshot`、`gif`、`webp`、`sequence`、`segment`。
+`encode`、`mix`、`check`、`alpha`、`backup`、`workflow`、`screenshot`、`gif`、`webp`、`sequence`、`segment`、`upscale`、`matting`。
 
 - 任务启动瞬间冻结当前预设快照（含关联预设，如 `segment` 引用的 `clipPresetId` 与 `workflow` 引用的全部动作预设）以及当前 GUI 勾选素材与分组批次（`inputUnits`），后续队列修改不静默篡改已启动任务的输入。
 
@@ -116,8 +124,8 @@ Agent CLI 使外部 AI Agent 能够安全、透明、可撤回地操作正在运
 <!-- starcode:section safety-undo -->
 ## 4. 安全与撤回硬约束
 
-1. **禁止批量与破坏性操作**：不提供 `set-many`/`bulk-*`/`--patch`/整份配置导入/任意 FFmpeg 参数；拒绝 DIT `move`、删除源文件与覆盖既有输出文件（返回 `DESTRUCTIVE_COMMAND_DENIED`）。
-2. **乐观锁与幂等**：针对既有实体的改删与 `task start` 命令携带 `expectedRevision`（`preset create`、`source add`、`task cancel`、`undo` 不要求 `--revision`）；所有请求带唯一 `requestId`，状态已被用户修改时返回 `REVISION_CONFLICT`，同 `requestId` 重试幂等。
+1. **先预览再确认**。`model remove`、`backup move`、`workflow run`、`source clear`、`group remove`、`preset delete` 和涉及任务的 `undo` 返回 `requiresConfirmation`、影响范围、确认码及过期时刻。向用户列出影响并取得明确授权后，原样附加 `--confirm TOKEN`。令牌绑定会话、参数、版本与影响范围，五分钟内单次有效。普通 `task start` 仍拒绝移动。移动备份强制 MD5 校验，预设文件导出拒绝覆盖。
+2. **乐观锁与幂等**：针对既有实体的改删与 `task start` 命令携带 `expectedRevision`（`preset create`、`source add`、`task cancel`、`undo` 不要求 `--revision`）；所有请求带唯一 `requestId`，状态已被用户修改时返回 `REVISION_CONFLICT`，持久化写操作以 `requestId` 幂等。
 3. **20 步冲突感知撤回**：
    - 仅记录 `actor = agent` 且带有逆操作（`undo: Some(...)`）的成功写操作，持久化保留最近 20 步；`task cancel` 仅产生 `undo: None` 的变更事件，**不占用也不写入撤回栈**；每次 `undo` 仅撤回当前 `SHADOWENCODER_AGENT_SESSION` 的最新一步。
    - **用户修改优先**：配置字段若已被用户改动则返回 `UNDO_CONFLICT` 且绝不覆盖；已完成任务的撤回会逐一校验任务所建输出文件的存在性与完成时 MD5 哈希，任一输出被外部修改则返回 `OUTPUT_CHANGED` 并整次拒绝撤回；对运行中任务执行 `undo` 等价于取消该任务。
@@ -127,5 +135,6 @@ Agent CLI 使外部 AI Agent 能够安全、透明、可撤回地操作正在运
 <!-- starcode:section gaps-evolution -->
 ## 5. 已知缺口与后续演进
 
-- **未接入超分模块**：当前工作区新增的「Windows 超分辨率」（`upscale`）尚未纳入 `agent-core` 的 `schema`、预设类型或 `task.start` 功能枚举；待超分模块稳定收口后按统一非破坏性原则（禁止覆盖、输出哈希追踪、取消等价撤回）规划接入。
+- 桌面命令经 `desktop.action` 转给运行中的工作页，使用同一套面板、播放器与任务运行器。此类命令不写 Agent 撤回栈。桌面进程启动后会先等待界面就绪，最多 20 秒，只重发就绪探测。实际命令仅分发一次，发送后最多等待 15 秒接收回执。长任务返回 `accepted` 后用 `desktop status` 查询，`desktop cancel` 停止。超时后先读回状态，禁止盲重试。独立 `task start` 仍由 Rust 持久化快照并通过 `task show` 查询。
+- 预设引用保留原有 ID，跨库导入后需重新绑定缺失引用。`workflow run` 返回触发条件、输入批次、图、关联预设及移动节点。等待未知磁盘时禁止预先授权移动。
 - **错误码清单（12 项）**：`APP_NOT_RUNNING`、`PROTOCOL_MISMATCH`、`VALIDATION_ERROR`、`REVISION_CONFLICT`、`UNDO_CONFLICT`、`HISTORY_EMPTY`、`TASK_BUSY`、`DESTRUCTIVE_COMMAND_DENIED`、`OUTPUT_CHANGED`、`PERMISSION_DENIED`、`NOT_FOUND`、`INTERNAL_ERROR`。

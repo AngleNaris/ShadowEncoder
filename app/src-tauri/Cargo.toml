@@ -26,6 +26,7 @@ shadowencoder-agent-protocol = { path = "../agent-protocol" }
 [target.'cfg(target_os = "windows")'.dependencies]
 ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "directml", "api-24", "half"] }
 half = "2"
+winreg = "0.55"
 sha2 = "0.10"
 windows = { version = "0.61.3", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
 
@@ -40,6 +41,7 @@ windows-sys = { version = "0.59", features = [
   "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
   "Win32_System_IO",
+  "Win32_System_SystemInformation",
   "Win32_System_LibraryLoader",
   "Win32_System_Pipes",
   "Win32_System_Threading",
@@ -66,3 +68,7 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [dev-dependencies]
 gif = "0.13"
+
+# Recheck multi-GB model files before every run, including desktop development.
+[profile.dev.package.sha2]
+opt-level = 3

@@ -3,12 +3,15 @@
 mod agent_ipc;
 mod alpha;
 #[cfg(windows)]
+mod ai;
+#[cfg(windows)]
 mod matting;
 #[cfg(target_os = "linux")]
 mod mpv_gpu;
 mod mpv_player;
 #[cfg(target_os = "windows")]
 mod mpv_windows;
+#[cfg(windows)]
 mod upscale;
 mod workflow_script;
 
@@ -275,11 +278,16 @@ fn resolve_output_path(
     let output = match options.map(|value| value.mode.as_str()).unwrap_or("source") {
         "source" | "" => {
             if let Some(labels) = options.filter(|value| !value.codec_label.is_empty()) {
-                return resolve_output_path(input, Some(&OutputOptions {
-                    mode: "rename".into(),
-                    name_template: "{name}_{res}_{fps}_{codec}_{bitrate}".into(),
-                    ..labels.clone()
-                }), default_suffix, extension);
+                return resolve_output_path(
+                    input,
+                    Some(&OutputOptions {
+                        mode: "rename".into(),
+                        name_template: "{name}_{res}_{fps}_{codec}_{bitrate}".into(),
+                        ..labels.clone()
+                    }),
+                    default_suffix,
+                    extension,
+                );
             }
             let preset = options
                 .map(|value| sanitize_filename_component(&value.preset_name))
@@ -307,31 +315,36 @@ fn resolve_output_path(
                 .replace(
                     "{res}",
                     options
-                        .map(|value| value.resolution.as_str()).filter(|value| !value.is_empty())
+                        .map(|value| value.resolution.as_str())
+                        .filter(|value| !value.is_empty())
                         .unwrap_or("orig"),
                 )
                 .replace(
                     "{resolution}",
                     options
-                        .map(|value| value.resolution.as_str()).filter(|value| !value.is_empty())
+                        .map(|value| value.resolution.as_str())
+                        .filter(|value| !value.is_empty())
                         .unwrap_or("orig"),
                 )
                 .replace(
                     "{fps}",
                     options
-                        .map(|value| value.fps_label.as_str()).filter(|value| !value.is_empty())
+                        .map(|value| value.fps_label.as_str())
+                        .filter(|value| !value.is_empty())
                         .unwrap_or("orig"),
                 )
                 .replace(
                     "{codec}",
                     options
-                        .map(|value| value.codec_label.as_str()).filter(|value| !value.is_empty())
+                        .map(|value| value.codec_label.as_str())
+                        .filter(|value| !value.is_empty())
                         .unwrap_or("enc"),
                 )
                 .replace(
                     "{bitrate}",
                     options
-                        .map(|value| value.bitrate_label.as_str()).filter(|value| !value.is_empty())
+                        .map(|value| value.bitrate_label.as_str())
+                        .filter(|value| !value.is_empty())
                         .unwrap_or("default"),
                 )
                 .replace("{ext}", extension);
@@ -339,7 +352,10 @@ fn resolve_output_path(
             if rendered.is_empty() || Path::new(&rendered).components().count() != 1 {
                 return Err("文件名模板不能包含目录路径".into());
             }
-            let file_name = if rendered.to_lowercase().ends_with(&format!(".{}", extension.to_lowercase())) {
+            let file_name = if rendered
+                .to_lowercase()
+                .ends_with(&format!(".{}", extension.to_lowercase()))
+            {
                 PathBuf::from(rendered)
             } else {
                 PathBuf::from(format!("{rendered}.{extension}"))
@@ -355,8 +371,16 @@ fn resolve_output_path(
                 parent
             };
             if mode == "subdirRename" {
-                destination.join(ensure_simple_relative_dir(options.map(|value| value.subdirectory.as_str()).unwrap_or(""))?).join(file_name)
-            } else { destination.join(file_name) }
+                destination
+                    .join(ensure_simple_relative_dir(
+                        options
+                            .map(|value| value.subdirectory.as_str())
+                            .unwrap_or(""),
+                    )?)
+                    .join(file_name)
+            } else {
+                destination.join(file_name)
+            }
         }
         "subdir" => parent
             .join(ensure_simple_relative_dir(
@@ -740,6 +764,14 @@ fn run_with_progress_source(
     run_media(args, duration, window, stage, source_path, context, |_| {})
 }
 
+// 编码器缓冲首批帧时 out_time 可能持续为 N/A，不能据此估算百分比。
+fn initial_frame_count(line: &str, latest_time: f32) -> Option<u64> {
+    if latest_time > 0.0 {
+        return None;
+    }
+    line.strip_prefix("frame=")?.trim().parse().ok().filter(|n| *n > 0)
+}
+
 fn run_media(
     args: &[String],
     duration: f32,
@@ -778,6 +810,7 @@ fn run_media(
     };
     *active_child = Some(child);
     drop(active_child);
+    emit_progress_value(window, stage, source_path, context, 0.0, 0.0, 0.0);
     let mut stderr_tail = VecDeque::with_capacity(24);
     let mut latest_fps = 0.0_f32;
     let mut latest_time = 0.0_f32;
@@ -786,6 +819,13 @@ fn run_media(
         let trimmed = line.trim();
         if trimmed.contains("pblack:") {
             observe(trimmed);
+            continue;
+        }
+        if let Some(frames) = initial_frame_count(trimmed, latest_time) {
+            emit_progress_value(
+                window, &format!("{stage} · 已编码 {frames} 帧"), source_path,
+                context, 0.0, 0.0, latest_fps,
+            );
             continue;
         }
         if let Some(value) = trimmed.strip_prefix("fps=") {
@@ -924,12 +964,16 @@ fn stop_active_ffmpeg(key: &str) -> Result<usize, String> {
 }
 
 #[tauri::command]
-fn cancel_ffmpeg(window: tauri::Window) -> Result<bool, String> {
-    let upscale_cancelled = upscale::cancel_for(window.label())?;
+async fn cancel_ffmpeg(window: tauri::Window) -> Result<bool, String> {
+    // Waiting for native cancellation must not block the WebView message loop.
+    run_blocking(move || cancel_window_tasks(window)).await
+}
+
+fn cancel_window_tasks(window: tauri::Window) -> Result<bool, String> {
     #[cfg(windows)]
-    let matting_cancelled = matting::cancel_for(window.label());
+    let ai_cancelled = ai::cancel_for(window.label());
     #[cfg(not(windows))]
-    let matting_cancelled = false;
+    let ai_cancelled = false;
     let gif_cancelled = if let Some(cancelled) = gif_cancel_flags()
         .lock()
         .map_err(|error| error.to_string())?
@@ -969,8 +1013,7 @@ fn cancel_ffmpeg(window: tauri::Window) -> Result<bool, String> {
         || gif_cancelled
         || dit_cancelled
         || media_cancelled
-        || upscale_cancelled
-        || matting_cancelled)
+        || ai_cancelled)
 }
 
 async fn run_blocking<F, T>(task: F) -> Result<T, String>
@@ -992,7 +1035,12 @@ fn null_device() -> &'static str {
 }
 
 fn probe_duration(path: &str) -> f32 {
-    let out = media_command("ffprobe")
+    probe_duration_until(path, &AtomicBool::new(false)).unwrap_or(0.0)
+}
+
+fn probe_duration_until(path: &str, cancelled: &AtomicBool) -> Result<f32, String> {
+    // 仅输出一行时长，避免在等待退出时被错误日志填满管道。
+    let child = media_command("ffprobe")
         .args([
             "-v",
             "error",
@@ -1002,15 +1050,31 @@ fn probe_duration(path: &str) -> f32 {
             "default=nw=1:nk=1",
             path,
         ])
-        .output();
-    if let Ok(o) = out {
-        String::from_utf8_lossy(&o.stdout)
-            .trim()
-            .parse::<f32>()
-            .unwrap_or(0.0)
-    } else {
-        0.0
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("无法启动 ffprobe: {e}"))?;
+    wait_for_duration(child, cancelled, Duration::from_secs(30))
+}
+
+fn wait_for_duration(mut child: Child, cancelled: &AtomicBool, timeout: Duration) -> Result<f32, String> {
+    let started = std::time::Instant::now();
+    while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+        let stopped = cancelled.load(Ordering::Relaxed);
+        if stopped || started.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(if stopped {
+                "任务已取消".into()
+            } else {
+                format!("读取媒体时长超时（{} 秒）", timeout.as_secs())
+            });
+        }
+        thread::sleep(Duration::from_millis(30));
     }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0.0))
 }
 
 fn display_dimensions_from_probe(probe: &Value) -> Option<(i32, i32)> {
@@ -1837,7 +1901,12 @@ fn export_image_sequence_blocking(
         match std::fs::create_dir(&candidate) {
             Ok(()) => break candidate,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(format!("无法创建序列帧输出目录 {}: {error}", candidate.display())),
+            Err(error) => {
+                return Err(format!(
+                    "无法创建序列帧输出目录 {}: {error}",
+                    candidate.display()
+                ))
+            }
         }
     };
     let crop = sanitize_crop_for_input(&input, crop)?;
@@ -2276,7 +2345,9 @@ fn transcode_blocking(
     window: tauri::Window,
 ) -> Result<TranscodeBatchResult, String> {
     if let Some(plan) = &preprocessing {
-        if audio_only || video_codec == "copy" { return Err("自定义预处理必须连接视频编码预设，不能使用仅音频或视频流复制".into()); }
+        if audio_only || video_codec == "copy" {
+            return Err("自定义预处理必须连接视频编码预设，不能使用仅音频或视频流复制".into());
+        }
         workflow_script::input_args(&paths, plan, "", false)?;
     }
     let input_kind = if audio_only {
@@ -2291,7 +2362,11 @@ fn transcode_blocking(
             &format!("[SKIP] 已跳过 {} 个不支持的文件", expanded.skipped),
         );
     }
-    let files = if preprocessing.is_some() { vec![paths[0].clone()] } else { expanded.files };
+    let files = if preprocessing.is_some() {
+        vec![paths[0].clone()]
+    } else {
+        expanded.files
+    };
     emit_log(&window, &format!("开始转码，共 {} 个文件", files.len()));
 
     let vc = video_codec.as_str();
@@ -2334,14 +2409,6 @@ fn transcode_blocking(
     'files: for (file_index, p) in files.iter().enumerate() {
         if cancelled.load(Ordering::Relaxed) {
             batch_cancelled = true;
-            for path in files.iter().skip(file_index) {
-                items.push(TranscodeItemResult {
-                    source_path: path.clone(),
-                    status: "canceled".into(),
-                    output_path: None,
-                    error: None,
-                });
-            }
             break;
         }
         emit_file_log(
@@ -2351,18 +2418,45 @@ fn transcode_blocking(
             files.len(),
             p,
             "normal",
-            "等待处理",
+            "正在读取媒体信息",
         );
-        let dur = preprocessing.as_ref().map(|plan| plan.duration).unwrap_or_else(|| probe_duration(p));
-        let mut destination = match resolve_output_path(p, output_options.as_ref(), "", ext)
-            .and_then(|path| MediaOutput::claim(path, output_options.as_ref()))
-        {
-            Ok(file) => file,
+        let context = ProgressContext {
+            file_index,
+            file_count: files.len(),
+            ..ProgressContext::single()
+        };
+        emit_progress_value(&window, "正在读取媒体信息", Some(p), context, 0.0, 0.0, 0.0);
+        let duration = match &preprocessing {
+            Some(plan) => Ok(plan.duration),
+            None => probe_duration_until(p, &cancelled),
+        };
+        if cancelled.load(Ordering::Relaxed) {
+            batch_cancelled = true;
+            break;
+        }
+        let prepared = duration.and_then(|dur| {
+            emit_progress_value(&window, "正在准备输出文件", Some(p), context, 0.0, 0.0, 0.0);
+            let path = resolve_output_path(p, output_options.as_ref(), "", ext)?;
+            Ok((dur, MediaOutput::claim(path, output_options.as_ref())?))
+        });
+        let (dur, mut destination) = match prepared {
+            Ok(value) => value,
             Err(error) => {
                 failed += 1;
-                emit_file_log(&window, "file_end", file_index + 1, files.len(), p, "fail", &error);
+                emit_file_log(
+                    &window,
+                    "file_end",
+                    file_index + 1,
+                    files.len(),
+                    p,
+                    "fail",
+                    &error,
+                );
                 items.push(TranscodeItemResult {
-                    source_path: p.clone(), status: "failed".into(), output_path: None, error: Some(error),
+                    source_path: p.clone(),
+                    status: "failed".into(),
+                    output_path: None,
+                    error: Some(error),
                 });
                 continue;
             }
@@ -2398,20 +2492,34 @@ fn transcode_blocking(
             ).and_then(|_| destination.finish()) {
                 if cancelled.load(Ordering::Relaxed) {
                     batch_cancelled = true;
-                    items.push(TranscodeItemResult { source_path: p.clone(), status: "canceled".into(), output_path: None, error: None });
-                    for path in files.iter().skip(file_index + 1) {
-                        items.push(TranscodeItemResult { source_path: path.clone(), status: "canceled".into(), output_path: None, error: None });
-                    }
                     break 'files;
                 }
                 failed += 1;
-                emit_file_log(&window, "file_end", file_index + 1, files.len(), p, "fail", &error);
-                items.push(TranscodeItemResult { source_path: p.clone(), status: "failed".into(), output_path: None, error: Some(error) });
+                emit_file_log(
+                    &window,
+                    "file_end",
+                    file_index + 1,
+                    files.len(),
+                    p,
+                    "fail",
+                    &error,
+                );
+                items.push(TranscodeItemResult {
+                    source_path: p.clone(),
+                    status: "failed".into(),
+                    output_path: None,
+                    error: Some(error),
+                });
                 continue;
             }
             emit_log(&window, &format!("输出位置: {out}"));
             outputs.push(out.clone());
-            items.push(TranscodeItemResult { source_path: p.clone(), status: "completed".into(), output_path: Some(out), error: None });
+            items.push(TranscodeItemResult {
+                source_path: p.clone(),
+                status: "completed".into(),
+                output_path: Some(out),
+                error: None,
+            });
             emit_file_log(
                 &window,
                 "file_end",
@@ -2463,20 +2571,34 @@ fn transcode_blocking(
             ).and_then(|_| destination.finish()) {
                 if cancelled.load(Ordering::Relaxed) {
                     batch_cancelled = true;
-                    items.push(TranscodeItemResult { source_path: p.clone(), status: "canceled".into(), output_path: None, error: None });
-                    for path in files.iter().skip(file_index + 1) {
-                        items.push(TranscodeItemResult { source_path: path.clone(), status: "canceled".into(), output_path: None, error: None });
-                    }
                     break 'files;
                 }
                 failed += 1;
-                emit_file_log(&window, "file_end", file_index + 1, files.len(), p, "fail", &error);
-                items.push(TranscodeItemResult { source_path: p.clone(), status: "failed".into(), output_path: None, error: Some(error) });
+                emit_file_log(
+                    &window,
+                    "file_end",
+                    file_index + 1,
+                    files.len(),
+                    p,
+                    "fail",
+                    &error,
+                );
+                items.push(TranscodeItemResult {
+                    source_path: p.clone(),
+                    status: "failed".into(),
+                    output_path: None,
+                    error: Some(error),
+                });
                 continue;
             }
             emit_log(&window, &format!("输出位置: {out}"));
             outputs.push(out.clone());
-            items.push(TranscodeItemResult { source_path: p.clone(), status: "completed".into(), output_path: Some(out), error: None });
+            items.push(TranscodeItemResult {
+                source_path: p.clone(),
+                status: "completed".into(),
+                output_path: Some(out),
+                error: None,
+            });
             emit_file_log(
                 &window,
                 "file_end",
@@ -2590,7 +2712,9 @@ fn transcode_blocking(
         // ── 音频参数 ──
         let mut output_args = if let Some(plan) = &preprocessing {
             workflow_script::input_args(&paths, plan, &vf_str, !no_audio)?
-        } else { vec!["-y".into(), "-i".into(), p.clone()] };
+        } else {
+            vec!["-y".into(), "-i".into(), p.clone()]
+        };
         output_args.extend(quality.iter().cloned());
         if preprocessing.is_none() && !vf_str.is_empty() {
             output_args.push("-vf".into());
@@ -2626,7 +2750,9 @@ fn transcode_blocking(
             let passlog_arg = passlog.to_string_lossy().to_string();
             let mut first_pass = if let Some(plan) = &preprocessing {
                 workflow_script::input_args(&paths, plan, &vf_str, false)?
-            } else { vec!["-y".into(), "-i".into(), p.clone()] };
+            } else {
+                vec!["-y".into(), "-i".into(), p.clone()]
+            };
             first_pass.extend(quality.iter().cloned());
             if preprocessing.is_none() && !vf_str.is_empty() {
                 first_pass.extend(["-vf".into(), vf_str.clone()]);
@@ -2681,15 +2807,24 @@ fn transcode_blocking(
             if let Err(error) = result {
                 if cancelled.load(Ordering::Relaxed) {
                     batch_cancelled = true;
-                    items.push(TranscodeItemResult { source_path: p.clone(), status: "canceled".into(), output_path: None, error: None });
-                    for path in files.iter().skip(file_index + 1) {
-                        items.push(TranscodeItemResult { source_path: path.clone(), status: "canceled".into(), output_path: None, error: None });
-                    }
                     break 'files;
                 }
                 failed += 1;
-                emit_file_log(&window, "file_end", file_index + 1, files.len(), p, "fail", &error);
-                items.push(TranscodeItemResult { source_path: p.clone(), status: "failed".into(), output_path: None, error: Some(error) });
+                emit_file_log(
+                    &window,
+                    "file_end",
+                    file_index + 1,
+                    files.len(),
+                    p,
+                    "fail",
+                    &error,
+                );
+                items.push(TranscodeItemResult {
+                    source_path: p.clone(),
+                    status: "failed".into(),
+                    output_path: None,
+                    error: Some(error),
+                });
                 continue;
             }
         } else {
@@ -2709,21 +2844,35 @@ fn transcode_blocking(
             ).and_then(|_| destination.finish()) {
                 if cancelled.load(Ordering::Relaxed) {
                     batch_cancelled = true;
-                    items.push(TranscodeItemResult { source_path: p.clone(), status: "canceled".into(), output_path: None, error: None });
-                    for path in files.iter().skip(file_index + 1) {
-                        items.push(TranscodeItemResult { source_path: path.clone(), status: "canceled".into(), output_path: None, error: None });
-                    }
                     break 'files;
                 }
                 failed += 1;
-                emit_file_log(&window, "file_end", file_index + 1, files.len(), p, "fail", &error);
-                items.push(TranscodeItemResult { source_path: p.clone(), status: "failed".into(), output_path: None, error: Some(error) });
+                emit_file_log(
+                    &window,
+                    "file_end",
+                    file_index + 1,
+                    files.len(),
+                    p,
+                    "fail",
+                    &error,
+                );
+                items.push(TranscodeItemResult {
+                    source_path: p.clone(),
+                    status: "failed".into(),
+                    output_path: None,
+                    error: Some(error),
+                });
                 continue;
             }
         }
         emit_log(&window, &format!("输出位置: {out}"));
         outputs.push(out.clone());
-        items.push(TranscodeItemResult { source_path: p.clone(), status: "completed".into(), output_path: Some(out), error: None });
+        items.push(TranscodeItemResult {
+            source_path: p.clone(),
+            status: "completed".into(),
+            output_path: Some(out),
+            error: None,
+        });
         emit_file_log(
             &window,
             "file_end",
@@ -2736,13 +2885,31 @@ fn transcode_blocking(
     }
     let completed = outputs.len();
     if batch_cancelled {
-        emit_log(&window, &format!("[CANCEL] 转码已停止 · 成功 {completed} · 失败 {failed}"));
+        items.extend(files.iter().skip(items.len()).map(|path| TranscodeItemResult {
+            source_path: path.clone(),
+            status: "canceled".into(),
+            output_path: None,
+            error: None,
+        }));
+        emit_log(
+            &window,
+            &format!("[CANCEL] 转码已停止 · 成功 {completed} · 失败 {failed}"),
+        );
     } else if failed > 0 {
-        emit_log(&window, &format!("[WARN] 转码完成 · 成功 {completed} · 失败 {failed}"));
+        emit_log(
+            &window,
+            &format!("[WARN] 转码完成 · 成功 {completed} · 失败 {failed}"),
+        );
     } else {
         emit_log(&window, "[PASS] 全部转码完成");
     }
-    Ok(TranscodeBatchResult { items, output_paths: outputs, completed, failed, canceled: batch_cancelled })
+    Ok(TranscodeBatchResult {
+        items,
+        output_paths: outputs,
+        completed,
+        failed,
+        canceled: batch_cancelled,
+    })
 }
 
 fn mix_blocking(
@@ -5308,23 +5475,40 @@ async fn export_presets(type_: String, data: String) -> Result<Option<String>, S
     run_blocking(move || export_presets_blocking(type_, data)).await
 }
 
-fn write_workflow_log_blocking(directory: String, name: String, content: String) -> Result<String, String> {
+fn write_workflow_log_blocking(
+    directory: String,
+    name: String,
+    content: String,
+) -> Result<String, String> {
     let directory = PathBuf::from(directory.trim());
     if directory.as_os_str().is_empty() {
         return Err("日志输出目录不能为空".into());
     }
     std::fs::create_dir_all(&directory).map_err(|error| format!("创建日志目录失败: {error}"))?;
     let safe_name = sanitize_filename_component(&name);
-    let file_name = if safe_name.is_empty() { "workflow.log".to_string() } else { safe_name };
+    let file_name = if safe_name.is_empty() {
+        "workflow.log".to_string()
+    } else {
+        safe_name
+    };
     let target = unique_output_path(directory.join(file_name))?;
     let _reservation = OutputPathReservation::for_unique_output(&target, true);
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let temporary = directory.join(format!(".shadowencoder-log-{}-{stamp}.tmp", std::process::id()));
-    let mut file = std::fs::File::create(&temporary).map_err(|error| format!("创建日志文件失败: {error}"))?;
-    file.write_all(content.as_bytes()).and_then(|_| file.sync_all()).map_err(|error| {
-        let _ = std::fs::remove_file(&temporary);
-        format!("写入日志文件失败: {error}")
-    })?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temporary = directory.join(format!(
+        ".shadowencoder-log-{}-{stamp}.tmp",
+        std::process::id()
+    ));
+    let mut file =
+        std::fs::File::create(&temporary).map_err(|error| format!("创建日志文件失败: {error}"))?;
+    file.write_all(content.as_bytes())
+        .and_then(|_| file.sync_all())
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&temporary);
+            format!("写入日志文件失败: {error}")
+        })?;
     std::fs::rename(&temporary, &target).map_err(|error| {
         let _ = std::fs::remove_file(&temporary);
         format!("提交日志文件失败: {error}")
@@ -5333,7 +5517,11 @@ fn write_workflow_log_blocking(directory: String, name: String, content: String)
 }
 
 #[tauri::command]
-async fn write_workflow_log(directory: String, name: String, content: String) -> Result<String, String> {
+async fn write_workflow_log(
+    directory: String,
+    name: String,
+    content: String,
+) -> Result<String, String> {
     run_blocking(move || write_workflow_log_blocking(directory, name, content)).await
 }
 
@@ -5409,6 +5597,34 @@ async fn update_check() -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcode_startup_reports_frames_until_timestamps_arrive() {
+        let lines = ["frame=0", "out_time=N/A", "frame= 7", "out_time_us=N/A", "frame=20"];
+        let frames: Vec<_> = lines.iter().filter_map(|s| initial_frame_count(s, 0.0)).collect();
+        assert_eq!(frames, [7, 20]);
+        assert_eq!(initial_frame_count("frame=30", 0.5), None);
+        let context = ProgressContext { file_index: 1, file_count: 15, ..ProgressContext::single() };
+        assert!((context.aggregate(0.0) - 100.0 / 15.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn transcode_startup_stops_blocked_probe() {
+        // 只重启这一项测试作为等待中的子进程，不访问素材或启动媒体工具。
+        if std::env::var_os("SHADOW_TEST_WAIT_FOR_PROBE").is_some() {
+            thread::sleep(Duration::from_secs(5));
+            return;
+        }
+        for (stopped, message) in [(true, "已取消"), (false, "超时")] {
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::transcode_startup_stops_blocked_probe"])
+                .env("SHADOW_TEST_WAIT_FOR_PROBE", "1")
+                .stdout(Stdio::null())
+                .spawn().unwrap();
+            let result = wait_for_duration(child, &AtomicBool::new(stopped), Duration::from_millis(60));
+            assert!(result.unwrap_err().contains(message));
+        }
+    }
 
     #[test]
     fn reads_fps_from_ffmpeg_stats_line() {
@@ -5536,7 +5752,10 @@ mod tests {
         assert_eq!(output, output_root.join("sourceclip_review_se.mp4"));
         let mut options = test_output_options("subdirRename", &output_root, "{name}.review");
         options.subdirectory = "nested/exports".into();
-        assert_eq!(resolve_output_path(&input.to_string_lossy(), Some(&options), "", "mp4").unwrap(), root.join("nested/exports/sourceclip.review.mp4"));
+        assert_eq!(
+            resolve_output_path(&input.to_string_lossy(), Some(&options), "", "mp4").unwrap(),
+            root.join("nested/exports/sourceclip.review.mp4")
+        );
         options.subdirectory = "../outside".into();
         assert!(resolve_output_path(&input.to_string_lossy(), Some(&options), "", "mp4").is_err());
         let _ = std::fs::remove_dir_all(&root);
@@ -5546,17 +5765,27 @@ mod tests {
     fn output_names_preserve_dots_and_encode_labels_in_both_modes() {
         let root = dit_test_root("encode-labels");
         let input = root.join("clip.v2.mov");
-        let mut options = test_output_options("source", &root, "{name}_{res}_{fps}_{codec}_{bitrate}");
+        let mut options =
+            test_output_options("source", &root, "{name}_{res}_{fps}_{codec}_{bitrate}");
         options.resolution = "1920x1080".into();
         options.fps_label = "25fps".into();
         options.codec_label = "H264".into();
         options.bitrate_label = "CRF23".into();
         let expected = root.join("clip.v2_1920x1080_25fps_H264_CRF23.mp4");
-        assert_eq!(resolve_output_path(&input.to_string_lossy(), Some(&options), "", "mp4").unwrap(), expected);
+        assert_eq!(
+            resolve_output_path(&input.to_string_lossy(), Some(&options), "", "mp4").unwrap(),
+            expected
+        );
         options.mode = "rename".into();
-        assert_eq!(resolve_output_path(&input.to_string_lossy(), Some(&options), "", "mp4").unwrap(), expected);
+        assert_eq!(
+            resolve_output_path(&input.to_string_lossy(), Some(&options), "", "mp4").unwrap(),
+            expected
+        );
         options.name_template = "{name}.{ext}".into();
-        assert_eq!(resolve_output_path(&input.to_string_lossy(), Some(&options), "", "mp4").unwrap(), root.join("clip.v2.mp4"));
+        assert_eq!(
+            resolve_output_path(&input.to_string_lossy(), Some(&options), "", "mp4").unwrap(),
+            root.join("clip.v2.mp4")
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -6375,7 +6604,11 @@ fn probe_libmpv_loadable(_dir: &Path) -> bool {
 
 fn resolve_shadow_standard_data_dir() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
-    Some(PathBuf::from(appdata).join("THE SHADOW").join("ShadowEncoder"))
+    Some(
+        PathBuf::from(appdata)
+            .join("THE SHADOW")
+            .join("ShadowEncoder"),
+    )
 }
 
 fn handle_shadow_probe_cli() -> Option<i32> {
@@ -6415,7 +6648,8 @@ fn handle_shadow_probe_cli() -> Option<i32> {
         .map(|d| std::fs::create_dir_all(&d).is_ok())
         .unwrap_or(true);
 
-    let all_ok = custom_protocol_ok && ffmpeg_ok && ffprobe_ok && cli_ok && libmpv_ok && data_dir_ok;
+    let all_ok =
+        custom_protocol_ok && ffmpeg_ok && ffprobe_ok && cli_ok && libmpv_ok && data_dir_ok;
     let payload = serde_json::json!({
         "schemaVersion": 1,
         "productId": "shadowencoder",
@@ -6451,22 +6685,21 @@ fn main() {
         .manage(mpv_player::MpvState::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
-                let _ = cancel_ffmpeg(window.clone());
+                let _ = cancel_window_tasks(window.clone());
             }
         })
         .setup(|app| {
             let app_data_dir = if std::env::var("SHADOW_MANAGED_PRODUCT_ID").ok().as_deref()
                 == Some("shadowencoder")
             {
-                let dir = resolve_shadow_standard_data_dir().ok_or_else(|| {
-                    std::io::Error::other("无法定位 THE SHADOW 标准用户数据目录")
-                })?;
+                let dir = resolve_shadow_standard_data_dir()
+                    .ok_or_else(|| std::io::Error::other("无法定位 THE SHADOW 标准用户数据目录"))?;
                 std::fs::create_dir_all(&dir)?;
                 dir
             } else {
-                app.path()
-                    .app_data_dir()
-                    .map_err(|error| std::io::Error::other(format!("无法定位应用数据目录: {error}")))?
+                app.path().app_data_dir().map_err(|error| {
+                    std::io::Error::other(format!("无法定位应用数据目录: {error}"))
+                })?
             };
             let agent_service = shadowencoder_agent_core::AgentService::open(
                 app_data_dir.join("shadowencoder-agent.sqlite3"),
@@ -6500,10 +6733,18 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            ai::manager::model_status,
+            #[cfg(windows)]
+            ai::manager::model_change_dir,
+            #[cfg(windows)]
+            ai::manager::model_action,
+            #[cfg(windows)]
+            ai::manager::runtime_install,
+            #[cfg(windows)]
             upscale::upscale_status,
-            upscale::upscale_download,
+            #[cfg(windows)]
             upscale::upscale_run,
-            upscale::upscale_cancel,
             compose_alpha,
             alpha::decompose_alpha,
             alpha::alpha_capabilities,

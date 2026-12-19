@@ -34,6 +34,7 @@ import {
   ALPHA_BACKGROUND_OPTIONS,
   ALPHA_LAYOUT_OPTIONS,
   DEFAULT_ALPHA_CAPABILITIES,
+  matchEncodePresetToAlphaFormat,
 } from '../lib/alpha';
 import {
   normalizeWorkflowDefinition,
@@ -45,6 +46,7 @@ import {
   createPresetId as genId,
   emptyPresetStore,
   loadPresetStore,
+  parsePresetImport,
   serializePresetStore,
   type Preset,
   type PresetStore,
@@ -67,6 +69,8 @@ export const TYPE_LABEL: Record<PresetType, string> = {
   mix: '混音',
   check: '检测',
   alpha: '透明通道',
+  upscale: '超分',
+  matting: '抠图',
   screenshot: '截图',
   segment: '截取',
   gif: 'GIF',
@@ -77,6 +81,8 @@ export const TYPE_LABEL: Record<PresetType, string> = {
 };
 
 const OUTPUT_PRESENTATION: Partial<Record<PresetType, { extension: string; defaultSuffix: string }>> = {
+  upscale: { extension: 'png', defaultSuffix: '_2x' },
+  matting: { extension: 'png', defaultSuffix: '_matting' },
   mix: { extension: 'mp4', defaultSuffix: '_mix' },
   alpha: { extension: 'mov', defaultSuffix: '_合成' },
   screenshot: { extension: 'png', defaultSuffix: '_screenshot' },
@@ -141,7 +147,35 @@ export const DEFAULT_BACKUP_PRESET_PARAMS = {
   conflictSubdirectory: 'Conflicts',
 };
 
+type FieldOptions = (key: string, form: Record<string, any>) => ui.ComboBoxOption[] | undefined;
+function choice(key: string, label: string, value: string | number, options: Record<string, string> = {}): FieldDef {
+  return { key, label, kind: 'select', default: value,
+    options: Object.entries(options).map(([value, label]) => ({ value, label })) };
+}
+const layouts = Object.fromEntries(ALPHA_LAYOUT_OPTIONS.map(item => [item.value, item.shortLabel]));
+const backgrounds = Object.fromEntries(ALPHA_BACKGROUND_OPTIONS.map(item => [item.value, item.label]));
+const splitAudioOptions = { rgb: '仅 RGB', both: '两个视频', mute: '静音' };
+const stackAudioOptions = { keep: '保留', mute: '静音' };
+const ranges = { tv: '标准范围', pc: '全范围' };
+const rangeFields: FieldDef[] = [
+  { key: 'startSeconds', label: '起点（秒）', kind: 'number', min: 0, max: 864000, step: 0.001, default: 0 },
+  { key: 'endSeconds', label: '终点（秒）', kind: 'number', min: 0, max: 864000, step: 0.001, default: 5 },
+];
+
 // 各功能预设的参数 schema（encode 使用专属构建器，不在此列）
+export const imageOptionFields: FieldDef[] = [
+  { key: 'kandinskyCreativity', label: '创意强度', kind: 'select', default: 4,
+    options: Array.from({ length: 9 }, (_, value) => ({
+      value, label: ['0 · 贴近原图', '1', '2', '3', '4 · 默认', '5', '6', '7', '8 · 更多创意'][value],
+    })) },
+  choice('seedColor', '色彩校正', 'lab', {
+    lab: 'Lab · 默认', wavelet: '小波', wavelet_adaptive: '自适应小波', hsv: 'HSV', adain: 'AdaIN', none: '关闭',
+  }),
+  { key: 'seedInputNoise', label: '输入加噪', kind: 'number', default: 0, min: 0, max: 1, step: 0.01 },
+  { key: 'seedLatentNoise', label: '潜空间加噪', kind: 'number', default: 0, min: 0, max: 1, step: 0.01 },
+  { key: 'hypirPrompt', label: '提示词', kind: 'text', default: '' },
+];
+
 export const PRESET_SCHEMAS: Record<Exclude<PresetType, 'encode'>, FieldDef[]> = {
   mix: [
     { key: 'lnOn', label: '响度标准化', kind: 'checkbox', default: true },
@@ -159,12 +193,49 @@ export const PRESET_SCHEMAS: Record<Exclude<PresetType, 'encode'>, FieldDef[]> =
     { key: 'recursive', label: '目录递归扫描', kind: 'checkbox', default: true },
     { key: 'blackDetect', label: '黑帧检测', kind: 'checkbox', default: true },
   ],
+  upscale: [
+    choice('imageModel', '图片模型', ''), choice('imageScale', '图片倍率', 2),
+    ...imageOptionFields,
+    choice('videoModel', '视频模型', ''), choice('videoScale', '视频倍率', 2),
+    { key: 'autoText', label: '自动文字保护', kind: 'checkbox', default: false },
+    ...OUTPUT_PRESET_FIELDS,
+  ],
+  matting: [
+    choice('modelId', '抠图模型', 'rvm_resnet50'),
+    choice('device', '推理方式', 'auto', { auto: '自动', directml: 'DirectML', cpu: 'CPU' }),
+    choice('adapterId', '显卡', -1),
+    choice('downsampleChoice', '降采样比例', 'auto'),
+    { key: 'temporal', label: '时序稳定', kind: 'checkbox', default: true },
+    { key: 'imageSaveMask', label: '图片蒙版', kind: 'checkbox', default: false },
+    choice('videoMode', '视频输出', 'transparent', { transparent: '透明视频', split: '独立双视频', stack: '拼接视频' }),
+    choice('transparentEncoding', '透明编码', 'fmt:prores4444'),
+    choice('opaqueEncoding', '视频编码', 'fmt:h264'),
+    choice('maskEncoding', '蒙版编码', 'follow'),
+    choice('stackLayout', '拼接布局', 'alpha_top', layouts),
+    choice('background', '背景', 'black', backgrounds),
+    choice('splitAudio', '双视频音频', 'rgb', splitAudioOptions),
+    choice('stackAudio', '拼接音频', 'keep', stackAudioOptions),
+    choice('stackRange', '动态范围', 'tv', ranges),
+    ...OUTPUT_PRESET_FIELDS,
+  ],
   alpha: [
+    choice('direction', '工作模式', 'compose', { compose: '合成', decompose: '拆解' }),
+    choice('composeLayout', '输入布局', 'rgb_top', layouts),
+    choice('composeEncoding', '合成编码', 'fmt:prores4444'),
+    choice('decomposeMode', '拆解方式', 'split', { split: '独立双视频', stack: '拼接视频' }),
+    choice('decomposeLayout', '拼接布局', 'alpha_top', layouts),
+    choice('decomposeBackground', '背景', 'black', backgrounds),
+    choice('decomposeSplitAudio', '双视频音频', 'rgb', splitAudioOptions),
+    choice('decomposeStackAudio', '拼接音频', 'keep', stackAudioOptions),
+    choice('decomposeRange', '动态范围', 'tv', ranges),
+    choice('decomposeEncoding', '拆解编码', 'fmt:h264'),
+    choice('decomposeMaskEncoding', '蒙版编码', 'follow'),
     { key: 'fpsOriginal', label: '保持原始帧率', kind: 'checkbox', default: true },
     { key: 'fps', label: '输出帧率', kind: 'number', min: 1, max: 120, step: 1, default: 25 },
     ...OUTPUT_PRESET_FIELDS,
   ],
   screenshot: [
+    rangeFields[0],
     { key: 'aspect', label: '比例', kind: 'select', options: CROP_ASPECT_OPTIONS, default: 'free' },
     { key: 'customRatio', label: '自定义比例', kind: 'text', default: '3:2' },
     { key: 'w', label: '宽度', kind: 'int', min: 1, max: 8192, default: DEFAULT_EXPORT_DIMENSIONS.width },
@@ -175,6 +246,8 @@ export const PRESET_SCHEMAS: Record<Exclude<PresetType, 'encode'>, FieldDef[]> =
     ...OUTPUT_PRESET_FIELDS,
   ],
   segment: [
+    ...rangeFields,
+    { key: 'fps', label: '帧率', kind: 'number', min: 0, max: 240, default: 25 },
     { key: 'aspect', label: '比例', kind: 'select', options: CROP_ASPECT_OPTIONS, default: 'free' },
     { key: 'customRatio', label: '自定义比例', kind: 'text', default: '3:2' },
     { key: 'w', label: '宽度', kind: 'int', min: 1, max: 8192, default: DEFAULT_EXPORT_DIMENSIONS.width },
@@ -185,6 +258,7 @@ export const PRESET_SCHEMAS: Record<Exclude<PresetType, 'encode'>, FieldDef[]> =
     ...OUTPUT_PRESET_FIELDS,
   ],
   gif: [
+    ...rangeFields,
     { key: 'aspect', label: '比例', kind: 'select', options: CROP_ASPECT_OPTIONS, default: 'free' },
     { key: 'customRatio', label: '自定义比例', kind: 'text', default: '3:2' },
     { key: 'w', label: '宽度', kind: 'int', min: 1, max: 4096, default: DEFAULT_EXPORT_DIMENSIONS.width },
@@ -196,6 +270,7 @@ export const PRESET_SCHEMAS: Record<Exclude<PresetType, 'encode'>, FieldDef[]> =
     ...OUTPUT_PRESET_FIELDS,
   ],
   webp: [
+    ...rangeFields,
     { key: 'aspect', label: '比例', kind: 'select', options: CROP_ASPECT_OPTIONS, default: 'free' },
     { key: 'customRatio', label: '自定义比例', kind: 'text', default: '3:2' },
     { key: 'w', label: '宽度', kind: 'int', min: 1, max: 4096, default: DEFAULT_EXPORT_DIMENSIONS.width },
@@ -207,6 +282,7 @@ export const PRESET_SCHEMAS: Record<Exclude<PresetType, 'encode'>, FieldDef[]> =
     ...OUTPUT_PRESET_FIELDS,
   ],
   sequence: [
+    ...rangeFields,
     { key: 'aspect', label: '比例', kind: 'select', options: CROP_ASPECT_OPTIONS, default: 'free' },
     { key: 'customRatio', label: '自定义比例', kind: 'text', default: '3:2' },
     { key: 'w', label: '宽度', kind: 'int', min: 1, max: 8192, default: DEFAULT_EXPORT_DIMENSIONS.width },
@@ -231,7 +307,10 @@ function storedPresetStore(): PresetStore {
   return loadPresetStore(window.localStorage);
 }
 
+import { panels } from '../lib/desktopBindings';
+
 type PresetStoreContextValue = {
+  commit: (type: PresetType, list: Preset[]) => Promise<Preset[]>;
   presets: PresetStore;
   setType: (type: PresetType, update: (current: Preset[]) => Preset[]) => void;
 };
@@ -380,11 +459,33 @@ export function PresetStoreProvider({ children }: { children: ReactNode }) {
   const value = useMemo<PresetStoreContextValue>(() => ({
     presets,
     setType,
-  }), [presets, setType]);
+    commit: async (type, list) => {
+      await commandQueueRef.current;
+      if (!backendReadyRef.current || !samePresetList(presetsRef.current[type], presets[type])) {
+        throw new Error('预设已变化，请刷新后重试');
+      }
+      const version = localChangeVersionRef.current;
+      const snapshot = await replaceAgentPresetType(type, list, presetRevisionRef.current);
+      applySnapshot(snapshot, version);
+      return snapshot.presets[type];
+    },
+  }), [presets, setType, applySnapshot]);
   return <PresetStoreContext.Provider value={value}>{children}</PresetStoreContext.Provider>;
 }
 
 // 所有功能共享一个持久化预设仓库，流程中的 presetId 与功能页保持同一引用。
+export function usePresetRepository() {
+  const store = useContext(PresetStoreContext);
+  if (!store) throw new Error('缺少预设上下文');
+  return store;
+}
+
+export function usePresetStore() {
+  const store = useContext(PresetStoreContext);
+  if (!store) throw new Error('缺少预设上下文');
+  return store.presets;
+}
+
 export function usePresets(type: PresetType) {
   const store = useContext(PresetStoreContext);
   if (!store) throw new Error('usePresets 必须在 PresetStoreProvider 内使用');
@@ -411,15 +512,10 @@ export function usePresets(type: PresetType) {
       }
       : preset)));
   // 合并导入的预设：强制 type 为当前类型，并重新生成 id 避免与现有冲突
-  const mergePresets = (list: Preset[]) => setPresets((prev) => [
-    ...prev,
-    ...clonePresets(list.filter((preset) => preset && preset.params).map((preset) => ({
-      ...preset,
-      id: genId(),
-      type,
-      revision: 1,
-    }))),
-  ]);
+  const mergePresets = (text: string) => {
+    const imported = parsePresetImport(text, type);
+    setPresets((prev) => [...prev, ...imported]);
+  };
   const exportAll = async () => {
     const data = JSON.stringify({ type, presets }, null, 2);
     if (isTauriRuntime()) {
@@ -487,7 +583,7 @@ export interface PresetBuilderCtx {
   onSaveNew: (data: any) => void;              // data = { name, ...params }
   onUpdate: (id: string, data: any) => void;   // data = { name, ...params }
   onRemove: (id: string) => void;
-  onImport: (list: Preset[]) => void;
+  onImport: (text: string) => void;
   onExport: () => void;
   onReorder: (from: number, to: number) => void;
 }
@@ -557,7 +653,7 @@ export function PresetManageDialog({
   onNew: () => void;
   onCopy: () => void;
   onDelete: () => void;
-  onImport: (list: Preset[]) => void;
+  onImport: (text: string) => void;
   onExport: () => void;
   onReorder: (from: number, to: number) => void;
   onClose: () => void;
@@ -660,12 +756,9 @@ export function PresetManageDialog({
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const data = JSON.parse(String(reader.result));
-        const list = Array.isArray(data) ? data : (data && data.presets);
-        if (!Array.isArray(list) || list.length === 0) throw new Error('empty');
-        onImport(list.map((p: any) => ({ id: p.id || '', name: p.name || '导入预设', type: p.type, params: p.params || {} })));
-      } catch {
-        setImportErr('导入失败：文件不是有效的预设 JSON');
+        onImport(String(reader.result));
+      } catch (error) {
+        setImportErr(`导入失败：${error instanceof Error ? error.message : String(error)}`);
       }
     };
     reader.onerror = () => setImportErr('导入失败：无法读取文件');
@@ -783,32 +876,34 @@ const GENERIC_PRESET_GROUPS: Partial<Record<PresetType, GenericPresetGroupSpec[]
   ],
   screenshot: [
     { id: 'aspect', title: '选取比例', rowIds: ['field-aspect', 'custom-ratio'] },
-    { id: 'dimensions', title: '输出尺寸', rowIds: ['resolution'] },
+    { id: 'time', title: '截图时间', rowIds: ['field-startSeconds'] },
+    { id: 'dimensions', title: '输出尺寸', rowIds: ['resolution', 'field-imageFormat', 'field-quality', 'field-pngCompression'] },
   ],
   segment: [
-    { id: 'range', title: '时间范围', rowIds: ['fixed-duration'] },
+    { id: 'range', title: '时间范围', rowIds: ['field-startSeconds', 'field-endSeconds', 'fixed-duration'] },
     { id: 'aspect', title: '选取比例', rowIds: ['field-aspect', 'custom-ratio'] },
     { id: 'output', title: '输出参数 (片段)', rowIds: ['resolution', 'clip-encode-preset'] },
   ],
   gif: [
-    { id: 'range', title: '时间范围', rowIds: ['fixed-duration'] },
+    { id: 'range', title: '时间范围', rowIds: ['field-startSeconds', 'field-endSeconds', 'fixed-duration'] },
     { id: 'aspect', title: '选取比例', rowIds: ['field-aspect', 'custom-ratio'] },
     { id: 'output', title: '输出参数 (GIF)', rowIds: ['resolution', 'field-fps', 'field-gifCompression'] },
   ],
   webp: [
-    { id: 'range', title: '时间范围', rowIds: ['fixed-duration'] },
+    { id: 'range', title: '时间范围', rowIds: ['field-startSeconds', 'field-endSeconds', 'fixed-duration'] },
     { id: 'aspect', title: '选取比例', rowIds: ['field-aspect', 'custom-ratio'] },
     { id: 'output', title: '输出参数 (WebP)', rowIds: ['resolution', 'field-fps', 'field-quality'] },
   ],
   sequence: [
-    { id: 'range', title: '时间范围', rowIds: ['full-duration', 'fixed-duration'] },
+    { id: 'range', title: '时间范围', rowIds: ['full-duration', 'field-startSeconds', 'field-endSeconds', 'fixed-duration'] },
     { id: 'aspect', title: '选取比例', rowIds: ['field-aspect', 'custom-ratio'] },
     { id: 'output', title: '输出参数 (序列帧)', rowIds: ['resolution', 'field-fps', 'field-imageFormat', 'field-quality'] },
   ],
 };
 
 // 通用预设构建器（schema 驱动），用于无需专属编辑器的非编码功能。
-function GenericPresetBuilder({ type, ctx, initial }: {
+function GenericPresetBuilder({ type, ctx, initial, fieldOptions }: {
+  fieldOptions?: FieldOptions;
   type: PresetType; ctx: PresetBuilderCtx; initial?: Record<string, any>;
 }) {
   const schema = PRESET_SCHEMAS[type as Exclude<PresetType, 'encode'>] || [];
@@ -820,30 +915,23 @@ function GenericPresetBuilder({ type, ctx, initial }: {
       ? requested
       : '';
   };
-  const alphaExtraKeys = [
-    'direction',
-    'composeLayout',
-    'composeEncoding',
-    'decomposeMode',
-    'decomposeLayout',
-    'decomposeBackground',
-    'decomposeSplitAudio',
-    'decomposeStackAudio',
-    'decomposeRange',
-    'decomposeEncoding',
-    'decomposeMaskEncoding',
-  ] as const;
-  const pickAlphaExtras = (source?: Record<string, any>) => {
-    if (type !== 'alpha' || !source) return {};
-    const extras: Record<string, any> = {};
-    for (const key of alphaExtraKeys) {
-      if (source[key] !== undefined) extras[key] = source[key];
-    }
-    return extras;
+  const optionsFor = (field: FieldDef) => {
+    const options = fieldOptions?.(field.key, form);
+    if (options) return options;
+    if (!field.key.endsWith('Encoding')) return field.options || [];
+    const isAlpha = field.key === 'composeEncoding' || field.key === 'transparentEncoding';
+    return [
+      ...(field.default === 'follow' ? [{ value: 'follow', label: '跟随视频编码' }] : []),
+      ...DEFAULT_ALPHA_CAPABILITIES[isAlpha ? 'compose' : 'decompose'].map(c => ({ value: 'fmt:' + c.id, label: c.label })),
+      ...encPresets.presets.map(p => ({
+        value: 'preset:' + p.id, label: p.name,
+        disabled: !matchEncodePresetToAlphaFormat(p.params, isAlpha ? 'compose' : 'decompose').compatible,
+      })),
+    ];
   };
   const makeNew = () => {
     const values = {
-      ...pickAlphaExtras(initial),
+      ...initial,
       ...Object.fromEntries(schema.map((d) => [d.key, initial && initial[d.key] !== undefined ? initial[d.key] : d.default])),
     };
     if (type === 'segment') values.clipPresetId = normalizeEncodePresetId(values.clipPresetId);
@@ -865,7 +953,7 @@ function GenericPresetBuilder({ type, ctx, initial }: {
     if (!p) return;
     setEditingId(id);
     const values = {
-      ...pickAlphaExtras(p.params),
+      ...p.params,
       ...Object.fromEntries(schema.map((d) => [d.key, p.params[d.key] !== undefined ? p.params[d.key] : d.default])),
     };
     if (type === 'segment') values.clipPresetId = normalizeEncodePresetId(values.clipPresetId);
@@ -1024,9 +1112,11 @@ function GenericPresetBuilder({ type, ctx, initial }: {
           {d.kind === 'select' && (
             <ui.ComboBox
               value={form[d.key]}
-              options={d.options || []}
+              options={optionsFor(d)}
               onChange={(v) => {
                 set(d.key, v);
+                if (d.key === 'imageModel') set('imageScale', 2);
+                if (d.key === 'videoModel') set('videoScale', 2);
                 if (d.key === 'aspect') {
                   const r = aspectToRatio(v, form.customRatio);
                   if (r && form.w > 0) set('h', linkAspectHeight(form.w, r));
@@ -1048,7 +1138,7 @@ function GenericPresetBuilder({ type, ctx, initial }: {
             />
           )}
           {d.kind === 'number' && (
-            <ui.NumberField value={form[d.key]} min={d.min ?? 0} max={d.max ?? 9999} step={d.step ?? 1} suffix={d.hint} disabled={disabled} onChange={(v) => set(d.key, v)} />
+            <ui.NumberField value={form[d.key]} min={d.min ?? 0} max={d.max ?? 9999} step={d.step ?? 1} decimals={d.step === 0.01 ? 2 : undefined} suffix={d.hint} disabled={disabled} onChange={(v) => set(d.key, v)} />
           )}
           {d.kind === 'checkbox' && (
             <ui.Checkbox checked={!!form[d.key]} onChange={(v) => set(d.key, v)}>{d.hint || '启用'}</ui.Checkbox>
@@ -1359,11 +1449,10 @@ export function PresetCard({ type, params }: { type: PresetType; params: Record<
       ];
     }
   } else {
-    const isRatioType = type === 'screenshot' || type === 'segment' || type === 'gif' || type === 'webp';
     const schema = PRESET_SCHEMAS[type as Exclude<PresetType, 'encode'>] || [];
     const visibleFields = schema
       .filter((d) => !OUTPUT_PRESET_KEYS.has(d.key))
-      .filter((d) => !(isRatioType && d.key === 'customRatio' && p.aspect !== 'custom'));
+      .filter((d) => d.key !== 'refEncPresetId' && isPresetUiFieldVisible(type as SharedPresetUiType, d.key, p));
     rows = [];
     for (let index = 0; index < visibleFields.length; index += 1) {
       const field = visibleFields[index];
@@ -1396,13 +1485,16 @@ export function PresetCard({ type, params }: { type: PresetType; params: Record<
 // 可嵌入任意 Tab 的预设管理器：下拉选择套用 + 「管理预设」入口 + 当前预设卡片
 // renderBuilder 用于 encode（专属级联构建器）；其余功能用通用构建器
 // 增删改查（新建/复制/编辑/删除/导入/导出）统一在「管理预设」弹窗内完成
-export function PresetManager({ type, onApply, builderTitle, initialValues, currentParams, renderBuilder }: {
+export function PresetManager({ type, onApply, builderTitle, initialValues, currentParams, saveIssue, renderBuilder, fieldOptions, summaryParams: extraSummary }: {
+  summaryParams?: Record<string, any>;
+  fieldOptions?: FieldOptions;
   type: PresetType;
   onApply: (params: any, presetName?: string) => void;
   builderTitle?: string;
   initialValues?: Record<string, any>;
   /** 当前面板里实际会用于处理的参数（实时值）；传入后卡片展示实时值，并启用「更新当前预设」 */
   currentParams?: Record<string, any>;
+  saveIssue?: string;
   renderBuilder?: (ctx: PresetBuilderCtx) => React.ReactNode;
 }) {
   const { presets, addPreset, removePreset, updatePreset, reorder, mergePresets, exportAll } = usePresets(type);
@@ -1440,6 +1532,11 @@ export function PresetManager({ type, onApply, builderTitle, initialValues, curr
   };
 
   useEffect(() => {
+    panels.set(type, { params: currentParams, saveIssue, apply: onPick });
+    return () => { panels.delete(type); };
+  });
+
+  useEffect(() => {
     if (!selId) return;
     const selected = presets.find((preset) => preset.id === selId);
     if (!selected) {
@@ -1456,7 +1553,7 @@ export function PresetManager({ type, onApply, builderTitle, initialValues, curr
 
   // 将面板当前的实时参数写回所选预设；未选择时新建一个同名规则的预设。
   const onUpdateCurrent = () => {
-    if (!currentParams) return;
+    if (!currentParams || saveIssue) return;
     if (!selId) {
       const preset: Preset = {
         id: genId(),
@@ -1528,14 +1625,14 @@ export function PresetManager({ type, onApply, builderTitle, initialValues, curr
         onApply({}, '');
       }
     },
-    onImport: (list: Preset[]) => mergePresets(list),
+    onImport: mergePresets,
     onExport: exportAll,
     onReorder: (from: number, to: number) => reorder(from, to),
   };
 
   const builder = renderBuilder
     ? renderBuilder(ctx)
-    : <GenericPresetBuilder type={type} ctx={ctx} initial={initialValues} />;
+    : <GenericPresetBuilder type={type} ctx={ctx} initial={initialValues} fieldOptions={fieldOptions} />;
   const summaryParams = currentParams ?? sel?.params ?? null;
 
   return (
@@ -1560,14 +1657,14 @@ export function PresetManager({ type, onApply, builderTitle, initialValues, curr
           {summaryParams && (
             <ui.AnimatedCollapse open={summaryOpen}>
               <div id={summaryId}>
-                <PresetCard type={type} params={summaryParams} />
+                <PresetCard type={type} params={{ ...summaryParams, ...extraSummary }} />
               </div>
             </ui.AnimatedCollapse>
           )}
         </div>
         <div className="se-preset-foot">
           <ui.Button className="se-btn-new" onClick={() => { setClosing(false); setOpen(true); }} icon={<IconSettings size={15} className="se-preset-manage-icon" />} title="管理预设">管理预设</ui.Button>
-          <ui.Button className="se-btn-new" onClick={onUpdateCurrent} disabled={!currentParams} icon={<IconCheckShield size={15} />} title={selId ? '将面板当前的实时参数保存到所选预设' : '将面板当前的实时参数保存为新预设'}>{selId ? '更新当前预设' : '保存为预设'}</ui.Button>
+          <ui.Button className="se-btn-new" onClick={onUpdateCurrent} disabled={!currentParams || !!saveIssue} icon={<IconCheckShield size={15} />} title={saveIssue || (selId ? '将面板当前的实时参数保存到所选预设' : '将面板当前的实时参数保存为新预设')}>{selId ? '更新当前预设' : '保存为预设'}</ui.Button>
         </div>
       </ui.ParamGroup>
       {builder}

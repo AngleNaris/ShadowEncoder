@@ -46,7 +46,7 @@ test('DIT 选项与流程画布保留动作分类和类型化连线端口', asyn
 
   assert.match(dit, /label: '复制', value: 'copy', tags: \['保留源文件'\]/);
   assert.match(dit, /label: '移动', value: 'move', tags: \['成功后删除源文件'\]/);
-  assert.match(workflow, /\['backup', 'transcode', 'mix', 'check'\] as WorkflowActionKind\[\]/);
+  assert.match(workflow, /WORKFLOW_ACTIONS\.map\(\(kind, index\)/);
   assert.match(workflow, /const handleId = `\$\{kind === 'source' \? 'out' : 'in'\}:\$\{port\.id\}`;[\s\S]*<Handle[\s\S]*id=\{handleId\}/);
   assert.match(workflow, /onConnect=\{connect\}/);
   assert.match(workflow, /connectWorkflowGraph\(graph, connection\.source, sourcePort, connection\.target, targetPort\)/);

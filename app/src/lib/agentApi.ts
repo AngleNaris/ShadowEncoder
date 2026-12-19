@@ -49,11 +49,11 @@ export type AgentTaskInputUnit = {
 
 export type AgentTaskSnapshot = {
   id: string;
-  function: 'encode' | 'mix' | 'check' | 'alpha' | 'backup' | 'workflow' | 'screenshot' | 'gif' | 'webp' | 'segment' | 'sequence';
+  function: PresetType;
   presetId: string;
   presetRevision: number;
   presetSnapshots: Preset[];
-  scope: 'selected';
+  scope: 'selected' | 'all';
   inputPaths: string[];
   inputUnits: AgentTaskInputUnit[];
   status: 'requested' | 'running' | 'cancel_requested' | 'completed' | 'failed' | 'canceled' | 'undone';

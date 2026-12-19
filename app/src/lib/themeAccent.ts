@@ -58,7 +58,7 @@ const DEFAULT_CHROME_PALETTES: Record<AppColorScheme, ThemeChromePalette> = {
     border: '#ddd8e3',
     borderStrong: '#c9c2d1',
     controlHover: '#93899f',
-    terminal: '#0a090d',
+    terminal: '#ffffff',
     backdropRgb: '7, 5, 11',
     menuShadowRgb: '41, 32, 52',
     footerShadowRgb: '216, 208, 229',

@@ -13,6 +13,11 @@ export interface UpscaleModelStatus {
   label: string;
   kind: UpscaleModelKind;
   compatible: boolean;
+  suffix?: string;
+  scales?: number[];
+  requirements?: string;
+  downloadReason?: string | null;
+  runtimeReady?: boolean;
   installed: boolean;
   reason: string;
 }
@@ -27,7 +32,6 @@ export interface UpscaleStatus {
   connected?: boolean;
   reason?: string;
   modelDir?: string;
-  vramFree?: number | null;
   textModel?: UpscaleTextModelStatus;
   models: UpscaleModelStatus[];
 }
@@ -43,13 +47,35 @@ export interface UpscaleProgressEvent {
   sourcePath?: string | null;
 }
 
+export function imageOptions(model: string, params: Record<string, any> = {}) {
+  switch (model) {
+    case 'kandinsky_imagesr_2': return { kandinskyCreativity: params.kandinskyCreativity ?? 4 };
+    case 'seedvr2': return {
+      seedColor: params.seedColor ?? 'lab',
+      seedInputNoise: params.seedInputNoise ?? 0,
+      seedLatentNoise: params.seedLatentNoise ?? 0,
+    };
+    case 'hypir': return { hypirPrompt: params.hypirPrompt ?? '' };
+    default: return {};
+  }
+}
+
 export interface UpscaleRunRequest {
-  modelDir: string;
+  imageOptions?: Record<string, unknown>;
+  scale: number;
   model: UpscaleModelId;
   input: string;
   output: OutputSettings;
   autoText: boolean;
   rect: number[];
+}
+
+export function upscaleFactor(model: UpscaleModelStatus | null, requested: number): number {
+  return model?.scales?.includes(requested) ? requested : 2;
+}
+
+export function upscaleSuffix(model: UpscaleModelStatus | null, scale: number): string {
+  return (model?.suffix ?? '_RealESRGAN_2x').replace(/_2x$/, `_${scale}x`);
 }
 
 export function filterUpscaleModelsByKind(
@@ -116,7 +142,7 @@ export function evaluateUpscaleTargetReadiness(input: {
   if (statusLoading) return { ready: false, reason: '正在检测运行环境...' };
   if (statusError) return { ready: false, reason: statusError };
   if (!status || status.connected === false) {
-    return { ready: false, reason: status?.reason || '请先启动本机 ComfyUI 服务' };
+    return { ready: false, reason: status?.reason || '请在设置的「模型管理」中安装推理环境' };
   }
 
   const imageReady = Boolean(selectedImageModel?.compatible && selectedImageModel.installed);
@@ -149,6 +175,9 @@ export function evaluateUpscaleTargetReadiness(input: {
       return { ready: false, reason: firstReason || '请先安装至少一个可用超分模型' };
     }
   }
+  if (autoText && status.reason) {
+    return { ready: false, reason: status.reason + '，或关闭自动文字保护' };
+  }
   if (autoText && status.textModel && !status.textModel.ready) {
     return { ready: false, reason: '请先下载自动文字保护模型，或关闭自动文字保护' };
   }
@@ -177,13 +206,16 @@ export function formatUpscaleProgressDetail(
     const nameInfo = event.detail ? ` · ${event.detail}` : '';
     return `${fallbackPrefix}${pct !== null ? ` · ${pct}%` : ''}${sizeInfo}${nameInfo}`;
   }
+  if (event.operation === 'run' && !event.total && event.completed && event.detail) {
+    return `${fallbackPrefix} · ${event.detail} · 第 ${event.completed} 帧`;
+  }
   if (event.detail) {
     return `${fallbackPrefix} · ${event.detail}`;
   }
   const phaseLabel: Record<string, string> = {
-    queued: '等待 ComfyUI 队列',
-    inference: '正在超分推理',
-    video: '文字保护与帧后处理',
+    queued: '等待处理',
+    inference: '正在放大画面',
+    video: '正在保护文字',
     mux: '正在无损封装音轨',
     complete: '处理完成',
   };
@@ -191,18 +223,24 @@ export function formatUpscaleProgressDetail(
   return pct !== null ? `${fallbackPrefix} · ${stage} (${pct}%)` : `${fallbackPrefix} · ${stage}`;
 }
 
-export function upscaleStatus(modelDir = ''): Promise<UpscaleStatus> {
+export function upscaleStatus(): Promise<UpscaleStatus> {
   if (!isTauriRuntime()) {
     return Promise.reject(new Error('超分辨率仅在 Windows 桌面端运行，当前为浏览器预览模式'));
   }
-  return invoke<UpscaleStatus>('upscale_status', { modelDir });
+  return invoke<UpscaleStatus>('upscale_status');
 }
 
-export function upscaleDownload(modelDir: string, model: string): Promise<null> {
+export function upscaleDownload(model: string): Promise<null> {
   if (!isTauriRuntime()) {
     return Promise.reject(new Error('超分辨率仅在 Windows 桌面端运行'));
   }
-  return invoke<null>('upscale_download', { modelDir, model });
+  return invoke<null>('model_action', { action: 'download', model });
+}
+
+// Session only. A failed/cancelled job must never be paired by batch index.
+const results = new Map<string, string>();
+export function upscaleResult(input: string) {
+  return results.get(input);
 }
 
 export function upscaleRun(req: UpscaleRunRequest): Promise<string> {
@@ -210,12 +248,17 @@ export function upscaleRun(req: UpscaleRunRequest): Promise<string> {
     return Promise.reject(new Error('超分辨率仅在 Windows 桌面端运行'));
   }
   return invoke<string>('upscale_run', {
-    modelDir: req.modelDir,
     model: req.model,
+    imageOptions: imageOptions(req.model, req.imageOptions),
+    scale: req.scale,
     input: req.input,
     output: req.output,
     autoText: req.autoText,
     rect: normalizeTextRect(req.rect),
+  }).then(output => {
+    results.set(req.input, output);
+    window.dispatchEvent(new Event('upscale-result'));
+    return output;
   });
 }
 
@@ -226,5 +269,5 @@ export function upscaleCancel(): Promise<void> {
 
 export function subscribeUpscaleProgress(cb: (event: UpscaleProgressEvent) => void): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return Promise.resolve(() => {});
-  return getCurrentWebview().listen<UpscaleProgressEvent>('upscale-progress', (event) => cb(event.payload));
+  return getCurrentWebview().listen<UpscaleProgressEvent>('model-progress', (event) => cb(event.payload));
 }

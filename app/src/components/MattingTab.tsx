@@ -1,4 +1,5 @@
 // 本地 DirectML / ONNX Runtime 抠图工作页（Wave 2A/2B）
+import { mediaPanels } from '../lib/desktopBindings';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as ui from './ui';
 import VideoPlayer, { VideoPlayerVisibilityProvider, type VideoPlayerHandle } from './VideoPlayer';
@@ -10,23 +11,26 @@ import {
   ToolWorkspace,
   fileLogEvent,
   resolveTaskMediaFiles,
+  useAgentMediaExport,
   useActiveMedia,
   useResultView,
   useTaskRunner,
 } from './tabs';
-import { usePresets } from './presetSystem';
+import { PresetManager, usePresets } from './presetSystem';
 import { AlphaEncodingSelect, AlphaLayoutPicker, SegmentedSwitch } from './AlphaControls';
 import {
   IconCheck,
   IconImport,
   IconMatting,
   IconStop,
+  IconModels,
   IconUpdate,
 } from './icons';
 import {
   DEFAULT_OUTPUT_FORM,
   OutputLocationGroup,
   toOutputSettings,
+  normalizeOutputForm,
   type OutputFormState,
 } from './OutputSettings';
 import { useFileList } from '../lib/fileListContext';
@@ -227,7 +231,8 @@ function MattingOriginalImage({ filePath }: { filePath: string }) {
   );
 }
 
-export function MattingTab() {
+export function MattingTab({ onManageModels }: { onManageModels: () => void }) {
+  useAgentMediaExport('matting');
   const fl = useFileList();
   const t = useTaskRunner();
   const { presets: encodePresets } = usePresets('encode');
@@ -259,12 +264,18 @@ export function MattingTab() {
   const [stackAudio, setStackAudio] = useState<'keep' | 'mute'>('keep');
   const [stackRange, setStackRange] = useState<AlphaRange>('tv');
 
+  const [presetName, setPresetName] = useState('');
   const [output, setOutput] = useState<OutputFormState>(() => ({ ...DEFAULT_OUTPUT_FORM }));
   const setOutputField = useCallback((key: keyof OutputFormState, value: string) => {
     setOutput((current) => ({ ...current, [key]: value }));
   }, []);
 
   // 当前帧试抠预览状态
+  const presetParams = {
+    modelId, device, adapterId: adapterId ?? -1, downsampleChoice, temporal, imageSaveMask,
+    videoMode, transparentEncoding, opaqueEncoding, maskEncoding, stackLayout, background,
+    splitAudio, stackAudio, stackRange, ...output,
+  };
   const [previewMode, setPreviewMode] = useState<PreviewViewMode>('original');
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -322,7 +333,10 @@ export function MattingTab() {
   }, []);
 
   useEffect(() => {
-    void refreshStatus();
+    const refresh = () => { void refreshStatus(); };
+    refresh();
+    window.addEventListener('ai-models-changed', refresh);
+    return () => window.removeEventListener('ai-models-changed', refresh);
   }, [refreshStatus]);
 
   // 仅在用户尚未手动选型时，随当前素材类型（图片/视频）自动匹配推荐模型，不重复探测后端
@@ -502,7 +516,7 @@ export function MattingTab() {
     const snapBackground = background;
     const snapAudio: AlphaAudioPolicy = videoMode === 'stack' ? stackAudio : splitAudio;
     const snapRange = effectiveStackRange;
-    const outputSettings = toOutputSettings(output);
+    const outputSettings = toOutputSettings(output, presetName);
 
     void t.start(async () => {
       const files = await resolveTaskMediaFiles(
@@ -641,18 +655,67 @@ export function MattingTab() {
   const canPreviewFrame = Boolean(
     activePath && isMattingSupportedPath(activePath) && modelReady && !previewLoading && !t.running,
   );
+  useEffect(() => {
+    mediaPanels.matting = (_, [mode]) => {
+      if (mode === 'status') return { mode: previewMode, loading: previewLoading, error: previewError,
+        path: activePath, available: hasPreviewImage, metrics: hasPreviewImage ? previewResult?.metrics : null };
+      if (mode === 'run' && canPreviewFrame) void runPreviewFrame();
+      else if (mode === 'cancel' && previewLoading) cancelPreviewFrame();
+      else if (mode === 'original' || (mode === 'rgba' && hasPreviewImage) ||
+          (mode === 'mask' && hasPreviewImage && previewResult?.maskPng)) setPreviewMode(mode);
+      else throw new Error('当前帧不可用，请检查模型、素材和预览状态');
+      return { accepted: true };
+    };
+    return () => { delete mediaPanels.matting; };
+  });
+
   const activeFilename = activePath ? (activePath.split(/[/\\]/).filter(Boolean).pop() || activePath) : '';
 
   return (
     <ToolWorkspace
-      taskFailure={t.error ? { message: t.error, logs: t.logs, onClose: t.clearError } : undefined}
       params={
         <>
+          <PresetManager type="matting" currentParams={presetParams} initialValues={presetParams}
+            onApply={(p, name) => {
+              setPresetName(name ?? '');
+              userPickedModelRef.current = true;
+              setModelId(p.modelId || 'rvm_resnet50');
+              setDevice(p.device ?? 'auto');
+              setAdapterId(p.adapterId >= 0 ? p.adapterId : null);
+              setDownsampleChoice(p.downsampleChoice ?? 'auto');
+              setTemporal(p.temporal !== false);
+              setImageSaveMask(!!p.imageSaveMask);
+              setVideoMode(p.videoMode ?? 'transparent');
+              setTransparentEncoding(p.transparentEncoding || 'fmt:prores4444');
+              setOpaqueEncoding(p.opaqueEncoding || 'fmt:h264');
+              setMaskEncoding(p.maskEncoding || 'follow');
+              setStackLayout(p.stackLayout ?? 'alpha_top');
+              setBackground(p.background ?? 'black');
+              setSplitAudio(p.splitAudio ?? 'rgb');
+              setStackAudio(p.stackAudio ?? 'keep');
+              setStackRange(p.stackRange ?? 'tv');
+              setOutput(normalizeOutputForm(p));
+            }}
+            fieldOptions={key => {
+              if (key === 'modelId') return modelOptions;
+              if (key === 'downsampleChoice') return DOWNSAMPLE_OPTIONS;
+              if (key === 'adapterId') return [{ value: -1, label: '自动选择' },
+                ...(status?.adapters ?? []).map(a => ({ value: a.id, label: a.name }))];
+            }}
+          />
           <ui.ParamGroup
             title="运行环境"
             aside={(
               <div className="se-upscale-env-aside">
                 <ui.StatusBadge text={envBadgeText} tone={envTone} />
+                <ui.Button
+                  className="se-icon-btn"
+                  icon={<IconModels size={14} />}
+                  title="打开设置中的模型管理"
+                  ariaLabel="模型管理"
+                  disabled={t.running}
+                  onClick={onManageModels}
+                />
                 <ui.Button
                   className="se-icon-btn"
                   icon={<IconUpdate size={14} />}
@@ -928,6 +991,7 @@ export function MattingTab() {
           </ui.ParamGroup>
 
           <OutputLocationGroup
+            presetName={presetName}
             value={output}
             extension={outputPreviewExtension}
             defaultSuffix={outputPreviewSuffix}

@@ -36,7 +36,8 @@ import {
   type Preset,
   type PresetBuilderCtx,
 } from './presetSystem';
-import { WorkflowEditor, WorkflowPresetBuilder } from './WorkflowEditor';
+import { runMediaAction } from '../lib/mediaAction';
+import { WorkflowEditor, WorkflowPresetBuilder, useWorkflowPresetSets, workflowPresetSets } from './WorkflowEditor';
 import { runWorkflowScript, unusedScriptInputs } from '../lib/workflowScript';
 import { applyOutputOverride } from '../lib/workflowOutput';
 import {
@@ -262,6 +263,15 @@ function buildBackupRequest(form: BackupForm, sourcePaths: string[], now = new D
   };
 }
 
+export function prepareBackupMove(params: Record<string, unknown>, paths: string[], now: Date) {
+  const form = normalizeBackupForm(params);
+  const request = buildBackupRequest(form, paths, now);
+  if (!paths.length || request.operation !== 'move' || hasInvalidBackupOptions(form, request)) {
+    throw new Error('请勾选素材并选择已配置目标目录的移动备份预设');
+  }
+  return { ...request, verifyMd5: true, reuseIdentical: false };
+}
+
 function hasInvalidBackupOptions(form: BackupForm, request: DitBackupRequest): boolean {
   return request.destinations.length === 0
     || (form.destinationNameMode === 'template' && !form.destinationNameTemplate.trim())
@@ -276,7 +286,7 @@ function successfulBackupPaths(summary: DitBackupSummary, destinationIndex = 0):
     .map((result) => result.outputPaths[destinationIndex]);
 }
 
-function successfulBackupOutputs(summary: DitBackupSummary): string[] {
+export function successfulBackupOutputs(summary: DitBackupSummary): string[] {
   return summary.results
     .filter((result) => result.success)
     .flatMap((result) => result.outputPaths);
@@ -701,7 +711,6 @@ export function DitBackupTab() {
 
   return (
     <ToolWorkspace
-      taskFailure={task.error ? { message: task.error, logs: task.logs, onClose: task.clearError } : undefined}
       params={(
         <>
           <PresetManager
@@ -746,6 +755,9 @@ type WorkflowExecutionEnvironment = {
   presets: WorkflowPresetSets;
   triggerKind: WorkflowDefinition['trigger']['kind'];
   agentMode: boolean;
+  confirmedMove?: boolean;
+  // “收集”也可能返回未处理的原件。不得把它们交给 Agent 撤回逻辑。
+  originalOutputs?: Set<string>;
   totalActions: number;
   startedActions: number;
   completedActions: number;
@@ -838,6 +850,9 @@ function workflowValidationIssues(
         issues.push('磁盘触发流程不能使用“移动源文件”的备份预设');
       }
     }
+    if (node.kind === 'segment' && !presets.transcode.some(p => p.id === preset.params.clipPresetId)) {
+      issues.push('截取节点缺少关联的转码预设');
+    }
     if (node.kind === 'check') {
       const referenceId = String(preset.params.refEncPresetId || '');
       if (referenceId && !presets.transcode.some((item) => item.id === referenceId)) {
@@ -908,7 +923,8 @@ async function runWorkflowAction(
       const form = normalizeBackupForm(preset.params);
       const request: DitBackupRequest = {
         ...buildBackupRequest(form, assets.map((asset) => asset.path), new Date()),
-        ...(environment.agentMode ? { operation: 'copy', reuseIdentical: false } : {}),
+        ...(environment.agentMode ? { operation: environment.confirmedMove ? form.operation : 'copy',
+          reuseIdentical: false, verifyMd5: true } : {}),
       };
       if (hasInvalidBackupOptions(form, request)) throw new Error('备份目标或命名设置不完整');
       if (environment.triggerKind === 'removable' && form.operation === 'move') throw new Error('磁盘触发流程禁止自动移动源文件');
@@ -960,6 +976,24 @@ async function runWorkflowAction(
       state.pass += successful.length;
       state.fail += failed.length;
       report.push(`混音完成 ${successful.length}，失败 ${failed.length}`);
+    } else if (node.kind !== 'check') {
+      for (const asset of assets) {
+        if (task.isCancelled()) break;
+        try {
+          const paths = await runMediaAction(node.kind, asset.path, preset, presets.transcode, asset.outputOverride, task.isCancelled);
+          passed.add(asset.id);
+          paths.forEach((path, i) => successful.push({
+            ...asset, path, id: i ? `${asset.id}:${node.id}:${i}` : asset.id, outputOverride: undefined,
+          }));
+          state.pass++;
+        } catch (error) {
+          if (task.isCancelled()) break;
+          failed.push(asset);
+          errors.set(asset.id, String(error));
+          state.fail++;
+        }
+      }
+      report.push(`${label}完成 ${passed.size}，失败 ${failed.length}`);
     } else {
       const params: any = preset.params;
       const reference = presets.transcode.find((item) => item.id === params.refEncPresetId);
@@ -1023,6 +1057,9 @@ async function runWorkflowProbe(node: WorkflowGraphProbeNode, sourceAssets: Work
 
 async function runWorkflowOutput(node: WorkflowGraphOutputNode, state: WorkflowExecutionState, environment: WorkflowExecutionEnvironment, assets: WorkflowAsset[], inputs: Record<string, WorkflowPortValue>): Promise<WorkflowNodeOutputs> {
   if (assets.some(asset => asset.preprocessing)) throw new Error('自定义预处理缺少编码节点，无法输出文件');
+  if (environment.agentMode && !environment.confirmedMove && ['move', 'restore'].includes(node.output.mode)) {
+    throw new Error('流程移动文件需要预览和确认');
+  }
   let outputAssets = assets;
   const errors = new Map<string, string>();
   const transfer = (transferAssets: WorkflowAsset[], directory: string, operation: 'copy' | 'move') => runDitBackup({
@@ -1073,6 +1110,9 @@ async function runWorkflowOutput(node: WorkflowGraphOutputNode, state: WorkflowE
       state.pass += summary.completedFiles;
       state.fail += summary.failedFiles;
     }
+  }
+  for (const asset of outputAssets) {
+    if (asset.path === asset.sourcePath) environment.originalOutputs?.add(asset.path);
   }
   const paths = outputAssets.map((asset) => asset.path);
   appendWorkflowOutputs(state, paths);
@@ -1193,6 +1233,52 @@ async function executeWorkflowBatches(
   return { outputPaths, pass, fail, failedBatches };
 }
 
+export async function prepareDesktopWorkflow(
+  preset: Preset, library: Preset[], files: ReturnType<typeof useFileList>, task: WorkflowTaskRunner,
+) {
+  const definition = normalizeWorkflowDefinition(preset.params);
+  const { graph, trigger } = definition;
+  const presets = workflowPresetSets(library);
+  const issues = workflowValidationIssues(definition, presets);
+  if (issues.length) throw new Error(issues[0]);
+  const actions = graph.nodes.filter(n => n.type === 'action');
+  const references = actions.map(n => presets[n.kind].find(p => p.id === n.presetId)!);
+  const moves = graph.nodes.filter(n => n.type === 'output' && ['move', 'restore'].includes(n.output.mode));
+  const removable = trigger.kind === 'removable';
+  if (removable && moves.length) throw new Error('不能预先确认未知磁盘上的移动操作');
+  const paths = await files.resolveLeafPaths(files.selectedSourcePaths);
+  if (!removable && !paths.length && workflowNeedsSourceList(graph)) throw new Error('请先勾选素材');
+  for (const n of graph.nodes) {
+    if (n.type === 'material' && !paths.includes(n.path)) throw new Error('请勾选流程指定的素材：' + n.path);
+  }
+  const units = files.taskInputPlan.units;
+  const batches = units.length && !removable
+    ? await Promise.all(units.map(async item => ({ label: item.label, paths: await files.resolveLeafPaths(item.paths) })))
+    : [{ label: '', paths: removable ? [] : paths }];
+  const impact = { trigger, batches, graph, references, moves,
+    moveBackups: references.filter(p => p.type === 'backup' && p.params.operation === 'move'),
+    encoderVersions: presets.transcode.map(({id,revision}) => ({id,revision})) };
+  return { impact, run: async () => {
+    if (removable) {
+      const volume = await waitForNewStorageVolume(trigger, task.isCancelled, task.setDetail);
+      if (!volume || task.isCancelled()) return;
+      batches[0].paths = [volume.rootPath];
+    }
+    const result = await executeWorkflowBatches(graph, batches, {
+      task, presets, triggerKind: trigger.kind, agentMode: true, confirmedMove: !removable,
+      totalActions: workflowDefinitionNodeCounts(definition).actions * batches.length,
+      startedActions: 0, completedActions: 0,
+      resolveMediaPaths: removable ? async roots => (await collectWorkflowSourceFiles(roots, {
+        extensions: [], minSizeMb: 0, mediaOnly: true, recursive: true,
+      })).map(file => file.path) : files.resolveLeafPaths,
+    });
+    task.setOutputPaths(task.isCancelled() ? [] : result.outputPaths);
+    task.setPass(result.pass);
+    task.setFail(result.fail);
+    if (result.failedBatches) throw new Error(result.failedBatches + ' 个流程批次失败');
+  } };
+}
+
 function workflowNeedsSourceList(graph: WorkflowGraph): boolean {
   return graph.startEnabled !== false && graph.edges.some((edge) => edge.source === WORKFLOW_GRAPH_START_ID);
 }
@@ -1205,16 +1291,7 @@ export function DitWorkflowTab() {
   const [workflow, setWorkflow] = useState<WorkflowDefinition>(() => normalizeWorkflowDefinition({}));
   const [workflowName, setWorkflowName] = useState('');
   const [workflowEditorKey, setWorkflowEditorKey] = useState(0);
-  const backupPresets = usePresets('backup').presets;
-  const encodePresets = usePresets('encode').presets;
-  const mixPresets = usePresets('mix').presets;
-  const checkPresets = usePresets('check').presets;
-  const presetSets = useMemo<WorkflowPresetSets>(() => ({
-    backup: backupPresets,
-    transcode: encodePresets,
-    mix: mixPresets,
-    check: checkPresets,
-  }), [backupPresets, checkPresets, encodePresets, mixPresets]);
+  const presetSets = useWorkflowPresetSets();
   const inputPaths = fl.hasSelection ? fl.selectedSourcePaths : fl.paths;
   const validationIssues = useMemo(
     () => workflowValidationIssues(workflow, presetSets),
@@ -1292,12 +1369,7 @@ export function DitWorkflowTab() {
     if (agentTask.presetRevision > 0 && (preset.revision ?? 1) !== agentTask.presetRevision) {
       throw new Error('流程任务的预设快照版本不一致，请重新发起任务');
     }
-    const agentPresetSets: WorkflowPresetSets = {
-      backup: agentTask.presetSnapshots.filter((item) => item.type === 'backup'),
-      transcode: agentTask.presetSnapshots.filter((item) => item.type === 'encode'),
-      mix: agentTask.presetSnapshots.filter((item) => item.type === 'mix'),
-      check: agentTask.presetSnapshots.filter((item) => item.type === 'check'),
-    };
+    const agentPresetSets: WorkflowPresetSets = workflowPresetSets(agentTask.presetSnapshots);
     const definition = normalizeWorkflowDefinition(preset.params);
     if (definition.trigger.kind !== 'manual') {
       throw new Error('Agent 只能启动手动触发的流程');
@@ -1314,6 +1386,7 @@ export function DitWorkflowTab() {
     const environment: WorkflowExecutionEnvironment = {
       task,
       presets: agentPresetSets,
+      originalOutputs: new Set(),
       triggerKind: 'manual',
       agentMode: true,
       totalActions: counts.actions * batches.length,
@@ -1335,7 +1408,7 @@ export function DitWorkflowTab() {
       task.setDetail(detail);
       workflowLog(task, `流程完成 · 通过 ${pass}，失败 ${fail}${batchNote}`, fail > 0 ? 'warn' : 'pass');
     }
-    return { outputPaths: finalOutputs, detail };
+    return { outputPaths: finalOutputs.filter(path => !environment.originalOutputs?.has(path)), detail };
   })), [
     fl.resolveLeafPaths,
     task,
@@ -1352,7 +1425,6 @@ export function DitWorkflowTab() {
 
   return (
     <ToolWorkspace
-      taskFailure={task.error ? { message: task.error, logs: task.logs, onClose: task.clearError } : undefined}
       params={(
         <>
           <PresetManager
@@ -1365,6 +1437,7 @@ export function DitWorkflowTab() {
             }}
             initialValues={workflow}
             currentParams={workflow}
+            saveIssue={validationIssues[0]}
             renderBuilder={(ctx) => <WorkflowPresetBuilder ctx={ctx} initial={workflow} />}
           />
           <WorkflowEditor key={workflowEditorKey} value={workflow} onChange={setWorkflow} disabled={task.running} issue={workflowCanvasIssue} />

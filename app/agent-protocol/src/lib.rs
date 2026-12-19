@@ -44,6 +44,14 @@ pub struct AgentRequest {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub enum AgentCommand {
+    /// Only the local desktop IPC endpoint can dispatch these named UI operations.
+    #[serde(rename = "desktop.action")]
+    Desktop {
+        action: String,
+        args: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirm: Option<String>,
+    },
     #[serde(rename = "status")]
     Status,
     #[serde(rename = "snapshot")]
@@ -89,7 +97,7 @@ pub enum AgentCommand {
         item_id: String,
     },
     #[serde(rename = "preset.delete")]
-    PresetDelete { preset_id: String },
+    PresetDelete { preset_id: String, #[serde(default, skip_serializing_if = "Option::is_none")] confirm: Option<String> },
     #[serde(rename = "preset.gui_replace_type")]
     PresetGuiReplaceType {
         #[serde(rename = "presetType")]
@@ -182,7 +190,7 @@ pub enum AgentCommand {
     #[serde(rename = "history.list")]
     HistoryList,
     #[serde(rename = "undo")]
-    Undo,
+    Undo { #[serde(default, skip_serializing_if = "Option::is_none")] confirm: Option<String> },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

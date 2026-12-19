@@ -44,7 +44,7 @@ ShadowEncoder 的 Windows 安装包和便携版都从仓库根目录的 `ffmpeg/
 
 ## 当前打包输入（历史发布基线）
 
-当前输入来自 gyan.dev 的 Windows 64 位 essentials 构建：
+以下记录的是 FFmpeg 9.0 打包基线输入（来自 gyan.dev 的 Windows 64 位 essentials 构建；当前开发机 `ffmpeg/win/` 实际文件状态与打包前替换提醒见 [`PROGRESS.md`](../PROGRESS.md)）：
 
 - 版本：FFmpeg 9.0 essentials build，构建标识为 `9.0-essentials_build-www.gyan.dev`。
 - 下载页：[ffmpeg-release-essentials.zip](https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip)。
@@ -82,9 +82,7 @@ FFmpeg 9.0 新增 ONNX Runtime DNN 后端，并支持执行提供器。根据编
 - `sr_amf` 和 `libvmaf` 可见，但 ShadowEncoder 当前没有调用它们。
 - ShadowEncoder 没有通过 FFmpeg DNN 调用 AI 滤镜；本次 FFmpeg 升级只更新 FFmpeg 运行时，不会自动增加 FFmpeg 内置 AI 能力。
 
-如果以后要加入 AI 超分或增强，应选择包含 `libonnxruntime` 的 FFmpeg 构建或自行编译 FFmpeg，并单独设计模型文件管理、GPU 执行器选择、失败回退和许可证说明。Windows 上可以优先评估 ONNX Runtime 的 DirectML 执行提供器。
-
-如果以后要加入不依赖 ComfyUI 的 FFmpeg 原生 AI 超分或增强，应选择包含 `libonnxruntime` 的 FFmpeg 构建或自行编译 FFmpeg，并单独设计模型文件管理、GPU 执行器选择、失败回退和许可证说明。Windows 上可以优先评估 ONNX Runtime 的 DirectML 执行提供器。
+Windows [图片与视频超分](./modules/upscale.md) 和抠图共用应用内的 ONNX Runtime。FFmpeg 负责解码、帧传递、编码与音轨封装，现有构建无需启用 DNN 滤镜。
 
 <!-- starcode:section verification -->
 ## 验证

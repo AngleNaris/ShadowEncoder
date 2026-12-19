@@ -44,8 +44,9 @@ import {
 } from './OutputSettings';
 import { DEFAULT_EXPORT_DIMENSIONS, dimensionsForCropAspect } from '../lib/outputDimensions';
 import { isPresetUiFieldDisabled } from '../lib/presetUiRules';
+import { mediaFilter, runMediaAction, type MediaAction } from '../lib/mediaAction';
 import { isAudioVisualPath, isVideoPath, partitionMediaPaths } from '../lib/mediaExtensions';
-import { useModalLayerRegistration } from '../lib/modalLayer';
+import { isModalLayerOpen, useModalLayerRegistration } from '../lib/modalLayer';
 import {
   registerAgentTaskHandler,
   requireTranscodeOutput,
@@ -1563,7 +1564,7 @@ function TaskFailureDialog({ message, logs, onClose }: { message: string; logs: 
     ...logs.map((event) => event.kind === 'file_start'
       ? `[${event.queueIndex ?? 1}/${event.queueTotal ?? 1}] ${event.filename || event.sourcePath || ''}`
       : event.message),
-    message,
+    logs.some(event => event.message?.includes(message)) ? '' : message,
   ].filter(Boolean).join('\n');
 
   useEffect(() => {
@@ -1719,7 +1720,8 @@ function useTaskRunnerState() {
           setDetail('任务失败');
           setEta('—');
           setError(message);
-          setLogs((prev) => [...prev.slice(-400), normalizeTaskLogEvent(`[FAIL] ${message.split('\n')[0]}`)]);
+          setLogs((prev) => prev.some(event => event.message?.includes(message))
+            ? prev : [...prev.slice(-400), normalizeTaskLogEvent(`[FAIL] ${message.split('\n')[0]}`)]);
           return { status: 'failed', error: message };
         }
       }
@@ -1775,9 +1777,20 @@ const TaskRunnerContext = React.createContext<TaskRunner | null>(null);
 
 export function TaskRunnerProvider({ children }: { children: ReactNode }) {
   const runner = useTaskRunnerState();
+  useEffect(() => {
+    if (!runner.running) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.repeat || event.isComposing || event.defaultPrevented || isModalLayerOpen()) return;
+      event.preventDefault();
+      void runner.cancel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [runner.running, runner.cancel]);
   return (
     <TaskRunnerContext.Provider value={runner}>
       {children}
+      {runner.error && <TaskFailureDialog message={runner.error} logs={runner.logs} onClose={runner.clearError} />}
     </TaskRunnerContext.Provider>
   );
 }
@@ -1789,7 +1802,7 @@ export function useTaskRunner() {
 }
 
 /** 工具工作区：参数列（滚动区 + 固定操作底栏）+ 可拖拽分隔 + 结果列（固定进度头 + 滚动内容） */
-export function ToolWorkspace({ params, actions, result, resultHeader, resultTitle, taskFailure }: {
+export function ToolWorkspace({ params, actions, result, resultHeader, resultTitle }: {
   params: ReactNode;
   /** 参数列底部固定的操作区（处理按钮），不随滚动消失 */
   actions?: ReactNode;
@@ -1798,7 +1811,6 @@ export function ToolWorkspace({ params, actions, result, resultHeader, resultTit
   resultHeader?: ReactNode;
   /** 结果列标题，与左列顶部标题同高同位、无分隔线 */
   resultTitle?: ReactNode;
-  taskFailure?: { message: string; logs: TaskLogEvent[]; onClose: () => void };
 }) {
   const { wParams, setWParams } = useColumnLayout();
   const task = useTaskRunner();
@@ -1809,7 +1821,7 @@ export function ToolWorkspace({ params, actions, result, resultHeader, resultTit
     setWParams((width) => Math.max(0, Math.min(maxWidth, width + dx)));
   }, [setWParams]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = scrollRef.current;
     if (!element) return;
     if (task.running) element.setAttribute('inert', '');
@@ -1869,7 +1881,6 @@ export function ToolWorkspace({ params, actions, result, resultHeader, resultTit
           {result}
         </div>
       </div>
-      {taskFailure && <TaskFailureDialog {...taskFailure} />}
     </div>
   );
 }
@@ -2016,7 +2027,7 @@ export function ProcessButtons({
       {onStop && running && (
         <ui.Button
           className="se-process-stop"
-          disabled={!running}
+          title="停止任务 (Esc)"
           onClick={onStop}
           icon={<IconStop size={15} />}
         >
@@ -2209,6 +2220,7 @@ export function EncodeTab() {
   const runPaths = (targets: string[]) => t.start(async () => {
     let resolvedFileCount = targets.length;
     try {
+      t.setDetail('正在整理转码素材…');
       const outputKind = isAudioOutputFormat(form.container, form.outputKind) ? 'audio' : 'video';
       const files = await resolveTaskMediaFiles(
         fl.resolveLeafPaths,
@@ -2218,6 +2230,7 @@ export function EncodeTab() {
       );
       resolvedFileCount = files.length;
       if (t.isCancelled() || files.length === 0) return;
+      t.setDetail(`正在启动转码，共 ${files.length} 个文件`);
       const result = await transcode({
         paths: files,
         videoCodec: form.videoCodec,
@@ -2266,6 +2279,7 @@ export function EncodeTab() {
   });
 
   useEffect(() => registerAgentTaskHandler('encode', (agentTask) => t.start(async (): Promise<AgentTaskExecutionResult> => {
+    t.setDetail('正在整理转码素材…');
     const preset = requireAgentPreset(
       agentTask.presetSnapshots,
       agentTask.presetId,
@@ -2283,6 +2297,7 @@ export function EncodeTab() {
     );
     if (!files.length) throw new Error('没有需要转码的受支持媒体文件');
     if (t.isCancelled()) throw new Error('任务已取消');
+    t.setDetail(`正在启动转码，共 ${files.length} 个文件`);
     const result = await transcode({
       paths: files,
       videoCodec: agentForm.videoCodec,
@@ -2332,12 +2347,12 @@ export function EncodeTab() {
     };
   })), [fl.resolveLeafPaths, t.appendLog, t.setFail, t.setOutputPaths, t.setPass, t.start]);
 
+  const { name: _formName, ...encodeParams } = form;
   return (
     <ToolWorkspace
-      taskFailure={t.error ? { message: t.error, logs: t.logs, onClose: t.clearError } : undefined}
       params={
         <>
-          <PresetManager type="encode" onApply={applyEncode} currentParams={form} renderBuilder={(ctx) => <PresetBuilder ctx={ctx} />} />
+          <PresetManager type="encode" onApply={applyEncode} currentParams={encodeParams} renderBuilder={(ctx) => <PresetBuilder ctx={ctx} />} />
           <EncodeInlineForm form={form} set={setField} />
           <OutputLocationGroup
             value={form}
@@ -2467,7 +2482,6 @@ export function MixTab() {
 
   return (
     <ToolWorkspace
-      taskFailure={t.error ? { message: t.error, logs: t.logs, onClose: t.clearError } : undefined}
       params={
         <>
           <PresetManager type="mix" onApply={applyMix} initialValues={{ lnOn, lnI, lnTp, lnLra, tpOn, cpTh, cpGain, ...output }} currentParams={{ lnOn, lnI, lnTp, lnLra, tpOn, cpTh, cpGain, ...output }} />
@@ -2599,10 +2613,10 @@ export function CheckTab() {
 
   return (
     <ToolWorkspace
-      taskFailure={t.error ? { message: t.error, logs: t.logs, onClose: t.clearError } : undefined}
       params={
         <>
-          <PresetManager type="check" onApply={applyCheck} initialValues={{ fpsTol, recursive, blackDetect }} currentParams={{ fpsTol, recursive, blackDetect, ...encRef }} />
+          <PresetManager type="check" onApply={applyCheck} initialValues={{ fpsTol, recursive, blackDetect, refEncPresetId: refEncId ?? '' }}
+            currentParams={{ fpsTol, recursive, blackDetect, refEncPresetId: refEncId ?? '' }} summaryParams={{ ...encRef }} />
           <ui.ParamGroup title="编码规范参照">
             <ui.FieldGrid>
               <ui.FieldLabel>对照预设</ui.FieldLabel>
@@ -2843,114 +2857,7 @@ export function AlphaTab() {
     });
   };
 
-  useEffect(() => registerAgentTaskHandler('alpha', (agentTask) => t.start(async (): Promise<AgentTaskExecutionResult> => {
-    const preset = requireAgentPreset(
-      agentTask.presetSnapshots,
-      agentTask.presetId,
-      '透明通道',
-      agentTask.presetRevision,
-      'alpha',
-    );
-    const params: any = { ...DEFAULT_OUTPUT_FORM, ...preset.params };
-    const files = await resolveTaskMediaFiles(
-      fl.resolveLeafPaths,
-      agentTask.inputPaths,
-      isVideoPath,
-      t.appendLog,
-    );
-    if (files.length === 0) return { outputPaths: [], detail: '没有需要处理的受支持视频文件' };
-    let succeeded = 0;
-    let failed = 0;
-    const outputs: string[] = [];
-    const agentDirection: AlphaDirection = params.direction === 'decompose' ? 'decompose' : 'compose';
-    for (let index = 0; index < files.length; index += 1) {
-      if (t.isCancelled()) break;
-      const input = files[index];
-      t.appendLog(fileLogEvent('file_start', input, index, files.length, 'normal', agentDirection === 'compose' ? '等待合成' : '等待拆解'));
-      t.setDetail(`(${index + 1}/${files.length}) ${input.split(/[/\\]/).pop()}`);
-      t.setProgress(Math.round((index / files.length) * 100));
-      try {
-        if (agentDirection === 'decompose') {
-          const resolvedEnc = resolveAlphaEncodingSelection(
-            String(params.decomposeEncoding || formatSelectionKey('h264')),
-            'decompose',
-            capabilities,
-            encodePresets,
-          );
-          const maskChoice = String(params.decomposeMaskEncoding || 'follow');
-          const resolvedMaskEnc = maskChoice === 'follow'
-            ? resolvedEnc
-            : resolveAlphaEncodingSelection(maskChoice, 'decompose', capabilities, encodePresets);
-          const mode: AlphaDecomposeMode = params.decomposeMode === 'stack' ? 'stack' : 'split';
-          const paths = await decomposeAlphaVideo({
-            input,
-            outputOptions: { ...toOutputSettings(params, preset.name), uniqueName: true },
-            options: {
-              mode,
-              layout: mode === 'stack' ? (params.decomposeLayout || 'alpha_top') : undefined,
-              background: params.decomposeBackground || 'black',
-              audio: mode === 'stack' ? (params.decomposeStackAudio || 'keep') : (params.decomposeSplitAudio || 'rgb'),
-              range: coerceAlphaRange(params.decomposeRange === 'pc' ? 'pc' : 'tv', resolvedEnc.effectiveFormat),
-              format: resolvedEnc.formatId,
-              preset: resolvedEnc.presetPayload,
-              maskFormat: mode === 'split' && maskChoice !== 'follow' ? resolvedMaskEnc.formatId : undefined,
-              maskPreset: mode === 'split' && maskChoice !== 'follow' ? resolvedMaskEnc.presetPayload : undefined,
-            },
-          });
-          succeeded += 1;
-          outputs.push(...paths);
-          t.setPass(succeeded);
-          for (const p of paths) t.appendLog(`[PASS] ${p}`);
-          t.appendLog(fileLogEvent('file_end', input, index, files.length, 'pass', '拆解完成'));
-        } else {
-          const resolvedEnc = resolveAlphaEncodingSelection(
-            String(params.composeEncoding || formatSelectionKey('prores4444')),
-            'compose',
-            capabilities,
-            encodePresets,
-          );
-          const outputPath = await composeAlphaVideo({
-            input,
-            fps: params.fpsOriginal !== false ? null : (params.fps ?? 25),
-            outputOptions: { ...toOutputSettings(params, preset.name), uniqueName: true },
-            layout: params.composeLayout || 'rgb_top',
-            format: resolvedEnc.formatId,
-            preset: resolvedEnc.presetPayload,
-          });
-          succeeded += 1;
-          outputs.push(outputPath);
-          t.setPass(succeeded);
-          t.appendLog(`[PASS] ${outputPath}`);
-          t.appendLog(fileLogEvent('file_end', input, index, files.length, 'pass', '合成完成'));
-        }
-      } catch (error: any) {
-        if (t.isCancelled()) break;
-        failed += 1;
-        t.setFail(failed);
-        t.appendLog(`[FAIL] ${input}: ${String(error?.message || error)}`);
-        t.appendLog(fileLogEvent('file_end', input, index, files.length, 'fail', '处理失败'));
-      }
-    }
-    t.setOutputPaths(t.isCancelled() ? [] : outputs);
-    if (!t.isCancelled()) t.setProgress(100);
-    if (failed > 0 && succeeded === 0) throw new Error(`全部失败 (${failed})`);
-    return {
-      outputPaths: outputs,
-      detail: `透明通道完成 ${succeeded}，失败 ${failed}`,
-    };
-  })), [
-    capabilities,
-    encodePresets,
-    fl.resolveLeafPaths,
-    t.appendLog,
-    t.isCancelled,
-    t.setDetail,
-    t.setFail,
-    t.setOutputPaths,
-    t.setPass,
-    t.setProgress,
-    t.start,
-  ]);
+  useAgentMediaExport('alpha');
 
   const currentPresetParams = {
     direction,
@@ -2971,7 +2878,6 @@ export function AlphaTab() {
 
   return (
     <ToolWorkspace
-      taskFailure={t.error ? { message: t.error, logs: t.logs, onClose: t.clearError } : undefined}
       params={
         <>
           <div className="se-alpha-mode-bar">
@@ -3208,54 +3114,27 @@ export function AlphaTab() {
 
 /* ========================= 截图 ========================= */
 
-type AgentExport = 'screenshot' | 'gif' | 'webp' | 'segment' | 'sequence';
-function useAgentMediaExport(kind: AgentExport | null) {
+export function useAgentMediaExport(kind: MediaAction | null) {
   const fl = useFileList();
   const t = useTaskRunner();
   useEffect(() => {
     if (!kind) return;
     return registerAgentTaskHandler(kind, task => t.start(async () => {
       const preset = requireAgentPreset(task.presetSnapshots, task.presetId, kind, task.presetRevision, kind);
-      const params = preset.params;
-      const full = kind === 'sequence' && params.fullDuration === true;
-      const start = full ? 0 : params.startSeconds;
-      const end = params.endSeconds ?? (params.fixedDur ? start + params.fixedVal : undefined);
-      if (!Number.isFinite(start) || start < 0 || (kind !== 'screenshot' && !full && (!Number.isFinite(end) || end <= start))) {
-        throw new Error('请在预设中设置 startSeconds 及有效的 endSeconds 或固定时长');
-      }
-      const cropFields = [params.cropX, params.cropY, params.cropWidth, params.cropHeight];
-      const crop = cropFields.every(v => v === undefined) ? null : {
-        x: params.cropX, y: params.cropY, w: params.cropWidth, h: params.cropHeight,
-      };
-      if (crop && (!cropFields.every(Number.isSafeInteger) || crop.x < 0 || crop.y < 0 || crop.w < 1 || crop.h < 1)) {
-        throw new Error('裁剪需要完整的像素坐标与尺寸');
-      }
-      const encode = kind === 'segment' ? requireAgentPreset(task.presetSnapshots, params.clipPresetId, '编码', 0, 'encode').params : {};
-      const files = await resolveTaskMediaFiles(fl.resolveLeafPaths, task.inputPaths, isVideoPath, t.appendLog);
-      if (!files.length) throw new Error('未选中视频');
-      const output = { ...toOutputSettings(normalizeOutputForm(params), preset.name), uniqueName: true };
-      const w = params.w ?? DEFAULT_EXPORT_DIMENSIONS.width, h = params.h ?? DEFAULT_EXPORT_DIMENSIONS.height;
-      const fps = params.fps ?? 25, quality = params.quality ?? 75;
+      const files = await resolveTaskMediaFiles(fl.resolveLeafPaths, task.inputPaths, mediaFilter(kind), t.appendLog);
+      if (!files.length) throw new Error('未选中可处理的素材');
+      const encoders = task.presetSnapshots.filter(p => p.type === 'encode');
       const outputs: string[] = [];
       const errors: string[] = [];
+      let passed = 0;
       for (const file of files) {
         if (t.isCancelled()) break;
         try {
-          const info = await getVideoInfo(file);
-          if (t.isCancelled()) break;
-          if (start >= info.duration || (kind !== 'screenshot' && !full && end > info.duration + 0.001) ||
-              (crop && (crop.x + crop.w > info.width || crop.y + crop.h > info.height))) throw new Error('时间或裁剪区域超出素材范围');
-          let path: string;
-          switch (kind) {
-            case 'screenshot': path = await screenshotFrame(file, start, w, h, params.imageFormat ?? 'png', quality, params.pngCompression ?? 6, crop, output); break;
-            case 'gif': path = await exportGif(file, start, end-start, fps, w, h, params.gifCompression ?? 'optimized', crop, output); break;
-            case 'webp': path = await exportWebp(file, start, end-start, fps, w, h, quality, crop, output); break;
-            case 'sequence': path = await exportImageSequence(file, start, full ? info.duration : end-start, fps, w, h, params.imageFormat ?? 'jpg', quality, params.pngCompression ?? 6, crop, output); break;
-            case 'segment': path = await exportSegment(file, start, end-start, fps, w, h, encode.container || 'mp4', crop, output, encode.videoCodec, encode.videoProfile, encode.crf, encode.videoBitrate, encode.pixelFormat, encode.audioCodec, encode.audioBitrate); break;
-          }
-          outputs.push(path);
+          outputs.push(...await runMediaAction(kind, file, preset, encoders, undefined, t.isCancelled));
+          t.setPass(++passed);
         } catch (error) {
           errors.push(String(error));
+          t.setFail(errors.length);
           t.appendLog(String(error));
         }
       }
@@ -3263,7 +3142,16 @@ function useAgentMediaExport(kind: AgentExport | null) {
       t.setOutputPaths(outputs);
       return {outputPaths: outputs, detail: `成功 ${outputs.length}，失败 ${errors.length}`};
     }));
-  }, [kind, fl.resolveLeafPaths, t.start, t.isCancelled, t.appendLog, t.setOutputPaths]);
+  }, [kind, fl.resolveLeafPaths, t.start, t.isCancelled, t.appendLog, t.setOutputPaths, t.setPass, t.setFail]);
+}
+
+function presetCrop(p: Record<string, any>): CropRectResult | null {
+  if (!(p.cropWidth > 0 && p.cropHeight > 0)) return null;
+  return { x: p.cropX, y: p.cropY, w: p.cropWidth, h: p.cropHeight };
+}
+
+function cropParams(rect: CropRectResult | null) {
+  return rect?.w && rect.h ? { cropX: rect.x, cropY: rect.y, cropWidth: rect.w, cropHeight: rect.h } : {};
 }
 
 export function ScreenshotTab() {
@@ -3356,12 +3244,22 @@ export function ScreenshotTab() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [media.info]);
 
+  const [savedCrop, setSavedCrop] = useState<CropRectResult | null>(null);
+  useEffect(() => setSavedCrop(null), [media.path]);
   const applyShot = (params: any, nextPresetName = '') => {
+    if (params.startSeconds != null) {
+      setTime(formatTime(params.startSeconds));
+      playerRef.current?.seek(params.startSeconds);
+    }
     const nextAspect = params.aspect ?? aspect;
+    const selectedCrop = presetCrop(params);
+    setSavedCrop(selectedCrop);
+    if (selectedCrop) playerRef.current?.setCropRect(selectedCrop);
+    else playerRef.current?.clearCrop();
     const nextDimensions = dimensionsForCropAspect(
       nextAspect,
       media.info,
-      playerRef.current?.getCropRect() ?? null,
+      selectedCrop,
       { width: params.w ?? w, height: params.h ?? h },
     );
     setW(nextDimensions.width);
@@ -3377,6 +3275,7 @@ export function ScreenshotTab() {
   };
 
   const onCrop = (r: CropRectResult) => {
+    setSavedCrop(r.w && r.h ? r : null);
     if (r.w === 0 && r.h === 0) {
       // 自由/匹配模式：清除选区后输出尺寸回到完整画面
       if ((aspect === 'free' || aspect === 'match') && media.info) {
@@ -3435,14 +3334,13 @@ export function ScreenshotTab() {
 
   return (
     <ToolWorkspace
-      taskFailure={t.error ? { message: t.error, logs: t.logs, onClose: t.clearError } : undefined}
       params={
         <>
           <PresetManager
             type="screenshot"
             onApply={applyShot}
-            initialValues={{ w, h, aspect, customRatio, imageFormat, quality, pngCompression, ...output }}
-            currentParams={{ w, h, aspect, customRatio, imageFormat, quality, pngCompression, ...output }}
+            initialValues={{ w, h, aspect, customRatio, imageFormat, quality, pngCompression, startSeconds: parseTime(time) ?? 0, ...cropParams(savedCrop), ...output }}
+            currentParams={{ w, h, aspect, customRatio, imageFormat, quality, pngCompression, startSeconds: parseTime(time) ?? 0, ...cropParams(savedCrop), ...output }}
           />
           {media.info && (
             <ui.VideoInfo>
@@ -3623,12 +3521,19 @@ export function ExportTab({ format }: { format: 'gif' | 'webp' | 'sequence' | 'c
           ? `导出区间 ${start} - ${end} · ${rangeDuration.toFixed(3)}s`
           : '出点必须晚于入点';
 
+  const [savedCrop, setSavedCrop] = useState<CropRectResult | null>(null);
   const applyExport = (params: any, nextPresetName = '') => {
+    if (params.startSeconds != null) { setStart(formatTime(params.startSeconds)); setHasStart(true); }
+    if (params.endSeconds != null) { setEnd(formatTime(params.endSeconds)); setHasEnd(true); }
     const nextAspect = params.aspect ?? aspect;
+    const selectedCrop = presetCrop(params);
+    setSavedCrop(selectedCrop);
+    if (selectedCrop) playerRef.current?.setCropRect(selectedCrop);
+    else playerRef.current?.clearCrop();
     const nextDimensions = dimensionsForCropAspect(
       nextAspect,
       media.info,
-      playerRef.current?.getCropRect() ?? null,
+      selectedCrop,
       { width: params.w ?? w, height: params.h ?? h },
     );
     setW(nextDimensions.width);
@@ -3656,6 +3561,7 @@ export function ExportTab({ format }: { format: 'gif' | 'webp' | 'sequence' | 'c
   };
 
   const onCrop = (r: CropRectResult) => {
+    setSavedCrop(r.w && r.h ? r : null);
     if (r.w === 0 && r.h === 0) {
       // 自由/匹配模式：清除选区后输出尺寸回到完整画面
       if ((aspect === 'free' || aspect === 'match') && media.info) {
@@ -3743,6 +3649,7 @@ export function ExportTab({ format }: { format: 'gif' | 'webp' | 'sequence' | 'c
   }, [media.info]);
 
   useEffect(() => {
+    setSavedCrop(null);
     setStart('00:00:00.000');
     setEnd('00:00:05.000');
     setHasStart(false);
@@ -3905,16 +3812,22 @@ export function ExportTab({ format }: { format: 'gif' | 'webp' | 'sequence' | 'c
   const outputExtension = format === 'clip' ? (selectedClipPreset?.params.container || 'mp4') : format === 'sequence' ? imageFormat : format;
   const clipIsMov = format === 'clip' && !!selectedClipPreset?.params.container?.match(/^mov$/i);
   const clipPresetMissing = format === 'clip' && !selectedClipPreset;
+  const exportParams = {
+    w, h, fps, fixedDur, fixedVal, aspect, customRatio,
+    startSeconds: parseTime(start) ?? 0, endSeconds: parseTime(end) ?? 5,
+    ...cropParams(savedCrop), ...output,
+    ...(format === 'clip' ? { clipPresetId } : format === 'gif' ? { gifCompression }
+      : format === 'sequence' ? { quality, imageFormat, pngCompression, fullDuration } : { quality }),
+  };
   return (
     <ToolWorkspace
-      taskFailure={t.error ? { message: t.error, logs: t.logs, onClose: t.clearError } : undefined}
       params={
         <>
           <PresetManager
             type={format === 'gif' ? 'gif' : format === 'webp' ? 'webp' : format === 'sequence' ? 'sequence' : 'segment'}
             onApply={applyExport}
-            initialValues={{ w, h, fps, quality, imageFormat, pngCompression, gifCompression, fullDuration, fixedDur, fixedVal, aspect, customRatio, clipPresetId, ...output }}
-            currentParams={{ w, h, fps, quality, imageFormat, pngCompression, gifCompression, fullDuration, fixedDur, fixedVal, aspect, customRatio, clipPresetId, ...output }}
+            initialValues={exportParams}
+            currentParams={exportParams}
           />
           {media.info && (
             <ui.VideoInfo>

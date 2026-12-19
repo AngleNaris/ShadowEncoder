@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use shadowencoder_agent_protocol::{
     error_code, stable_hash, Actor, AgentCommand, AgentEvent, AgentRequest, AgentResponse,
-    AgentSnapshot, MutationReceipt, OperationSnapshot, PresetSnapshot, SourceGroup,
-    SourceSnapshot, TaskInputUnit, TaskSnapshot, PROTOCOL_VERSION,
+    AgentSnapshot, MutationReceipt, OperationSnapshot, PresetSnapshot, SourceGroup, SourceSnapshot,
+    TaskInputUnit, TaskSnapshot, PROTOCOL_VERSION,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -445,6 +445,9 @@ fn load_state(transaction: &Transaction<'_>) -> Result<StoredState, ServiceFailu
         |row| row.get(0),
     )?;
     let mut state: StoredState = serde_json::from_str(&serialized)?;
+    for kind in agent_schema::PRESET_TYPES {
+        state.presets.entry(kind.to_owned()).or_default();
+    }
     state.groups = load_session_groups(transaction)?;
     Ok(state)
 }
@@ -491,6 +494,7 @@ fn dispatch(
     request: &AgentRequest,
 ) -> Result<DispatchOutcome, ServiceFailure> {
     match &request.command {
+        AgentCommand::Desktop { .. } => Err(ServiceFailure::validation("该命令需要运行中的桌面端")),
         AgentCommand::Status => Ok(DispatchOutcome::Read(json!({
             "appRunning": true,
             "protocolVersion": PROTOCOL_VERSION,
@@ -524,9 +528,13 @@ fn dispatch(
         AgentCommand::SchemaList => Ok(DispatchOutcome::Read(agent_schema::schema_list())),
         AgentCommand::WorkflowValidate { workflow_id } => {
             let (kind, preset) = find_preset(state, workflow_id)?;
-            if kind != "workflow" { return Err(ServiceFailure::validation("目标预设不是流程")); }
+            if kind != "workflow" {
+                return Err(ServiceFailure::validation("目标预设不是流程"));
+            }
             validate_workflow_graph_structure(&preset.params, true)?;
-            Ok(DispatchOutcome::Read(json!({ "valid": true, "revision": preset.revision, "scope": "graph", "scriptExecutionChecked": false })))
+            Ok(DispatchOutcome::Read(
+                json!({ "valid": true, "revision": preset.revision, "scope": "graph", "scriptExecutionChecked": false }),
+            ))
         }
         AgentCommand::SchemaShow { function } => agent_schema::schema_show(function)
             .map(DispatchOutcome::Read)
@@ -572,7 +580,7 @@ fn dispatch(
             field,
             item_id,
         } => remove_preset_item(state, request, preset_id, field, item_id),
-        AgentCommand::PresetDelete { preset_id } => delete_preset(state, request, preset_id),
+        AgentCommand::PresetDelete { preset_id, confirm } => delete_preset(transaction, state, request, preset_id, confirm.as_deref()),
         AgentCommand::PresetGuiReplaceType {
             preset_type,
             presets,
@@ -672,7 +680,7 @@ fn dispatch(
             transaction,
             &request.session_id
         )?))),
-        AgentCommand::Undo => undo_latest(transaction, state, request),
+        AgentCommand::Undo { confirm } => undo_latest(transaction, state, request, confirm.as_deref()),
     }
 }
 
@@ -896,13 +904,6 @@ fn set_preset_field(
     let (preset_type, index) = find_preset_location(state, preset_id)?;
     agent_schema::validate_scalar_field(&preset_type, field, &value)
         .map_err(ServiceFailure::validation)?;
-    if preset_type == "backup" && field == "operation" && value == Value::String("move".into()) {
-        return Err(ServiceFailure::new(
-            error_code::DESTRUCTIVE_COMMAND_DENIED,
-            "Agent CLI 不允许把备份操作改为移动",
-        ));
-    }
-
     let preset = &mut state.presets.get_mut(&preset_type).unwrap()[index];
     ensure_revision(request.expected_revision, preset.revision)?;
     let (before_exists, before) = get_json_path(&preset.params, field)
@@ -1037,15 +1038,43 @@ fn remove_preset_item(
     }))
 }
 
+// The temporary table is connection-local. Preview and mutation use the same state transaction.
+fn preview_change(
+    tx: &Transaction<'_>, request: &AgentRequest, confirm: Option<&str>, impact: Value,
+) -> Result<Option<DispatchOutcome>, ServiceFailure> {
+    tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS confirmations(
+        token TEXT PRIMARY KEY, signature TEXT NOT NULL, expires INTEGER NOT NULL)")?;
+    let now = now_ms();
+    tx.execute("DELETE FROM confirmations WHERE expires <= ?1", [now])?;
+    let signature = json!([request.session_id, request.expected_revision, impact]).to_string();
+    if let Some(token) = confirm {
+        if tx.execute("DELETE FROM confirmations WHERE token=?1 AND signature=?2", params![token, signature])? != 1 {
+            return Err(ServiceFailure::validation("确认码已失效或影响范围变化，请重新预览"));
+        }
+        return Ok(None);
+    }
+    let token: String = tx.query_row("SELECT lower(hex(randomblob(16)))", [], |row| row.get(0))?;
+    let expires = now + 300_000;
+    tx.execute("INSERT INTO confirmations VALUES (?1, ?2, ?3)", params![token, signature, expires])?;
+    Ok(Some(DispatchOutcome::Read(json!({
+        "requiresConfirmation": true, "impact": impact, "token": token, "expires": expires
+    }))))
+}
+
 fn delete_preset(
+    transaction: &Transaction<'_>,
     state: &mut StoredState,
     request: &AgentRequest,
     preset_id: &str,
+    confirm: Option<&str>,
 ) -> Result<DispatchOutcome, ServiceFailure> {
     ensure_actor(request, &[Actor::Agent])?;
     let (preset_type, index) = find_preset_location(state, preset_id)?;
     let current = &state.presets[&preset_type][index];
     ensure_revision(request.expected_revision, current.revision)?;
+    if let Some(preview) = preview_change(transaction, request, confirm, json!({"deletePreset":current}))? {
+        return Ok(preview);
+    }
     let preset = state.presets.get_mut(&preset_type).unwrap().remove(index);
     state.preset_revision += 1;
     Ok(DispatchOutcome::Mutation(MutationDraft {
@@ -1163,6 +1192,10 @@ fn validate_gui_presets(
 
 fn default_preset_params(preset_type: &str) -> Value {
     match preset_type {
+        "upscale" => json!({"imageModel":"", "videoModel":"", "imageScale":2, "videoScale":2, "autoText":false,
+            "kandinskyCreativity":4, "seedColor":"lab", "seedInputNoise":0, "seedLatentNoise":0, "hypirPrompt":""}),
+        "matting" => json!({"modelId":"rvm_resnet50", "device":"auto", "adapterId":-1,
+            "downsampleChoice":"auto", "temporal":true, "videoMode":"transparent", "imageSaveMask":false}),
         "backup" => json!({ "destinations": [], "extensions": [] }),
         "workflow" => json!({
             "trigger": {
@@ -1491,10 +1524,13 @@ fn normalize_source_groups(
 /// 每批独立跑一次整图：先按分组创建顺序，未分组素材最后合成一批。
 /// 返回空表示沿用旧的单批次行为。
 fn derive_input_units(state: &StoredState) -> Vec<TaskInputUnit> {
+    input_units_for(state, &state.selected_source_paths)
+}
+
+fn input_units_for(state: &StoredState, selected: &[String]) -> Vec<TaskInputUnit> {
     if state.groups.is_empty() {
         return Vec::new();
     }
-    let selected = &state.selected_source_paths;
     if selected.is_empty() {
         return Vec::new();
     }
@@ -1503,7 +1539,11 @@ fn derive_input_units(state: &StoredState) -> Vec<TaskInputUnit> {
     for group in &state.groups {
         let mut paths: Vec<String> = Vec::new();
         for path in selected {
-            if !group.paths.iter().any(|member| path_belongs_to(path, member)) {
+            if !group
+                .paths
+                .iter()
+                .any(|member| path_belongs_to(path, member))
+            {
                 continue;
             }
             if !paths.iter().any(|item| same_path(item, path)) {
@@ -1662,9 +1702,18 @@ fn workflow_node_remove(
             let graph = workflow_graph_mut(params)?;
             if node_id == WORKFLOW_START_ID {
                 graph.insert("startEnabled".into(), json!(false));
-                graph.get_mut("edges").and_then(Value::as_array_mut).ok_or_else(|| ServiceFailure::validation("流程连线结构无效"))?
-                    .retain(|edge| edge.get("source").and_then(Value::as_str) != Some(WORKFLOW_START_ID));
-                return Ok((format!("workflow/{workflow_id}/node/{node_id}"), "移除默认输入节点".into(), json!({ "removedNodeId": node_id })));
+                graph
+                    .get_mut("edges")
+                    .and_then(Value::as_array_mut)
+                    .ok_or_else(|| ServiceFailure::validation("流程连线结构无效"))?
+                    .retain(|edge| {
+                        edge.get("source").and_then(Value::as_str) != Some(WORKFLOW_START_ID)
+                    });
+                return Ok((
+                    format!("workflow/{workflow_id}/node/{node_id}"),
+                    "移除默认输入节点".into(),
+                    json!({ "removedNodeId": node_id }),
+                ));
             }
             let nodes = graph
                 .get_mut("nodes")
@@ -1804,8 +1853,10 @@ fn create_workflow_graph_node(id: &str, kind: &str, index: usize) -> Result<Valu
     let node = match kind {
         "material" => json!({ "id": id, "type": "material", "path": "", "position": position }),
         "script" => json!({ "id": id, "type": "script", "script": "", "position": position }),
-        "outputOverride" => json!({ "id": id, "type": "outputOverride", "override": { "location": "inherit", "naming": "inherit", "directory": "", "subdirectory": "ShadowEncoder", "nameTemplate": "{name}{suffix}" }, "position": position }),
-        "backup" | "transcode" | "mix" | "check" => json!({
+        "outputOverride" => {
+            json!({ "id": id, "type": "outputOverride", "override": { "location": "inherit", "naming": "inherit", "directory": "", "subdirectory": "ShadowEncoder", "nameTemplate": "{name}{suffix}" }, "position": position })
+        }
+        "backup" | "transcode" | "mix" | "check" | "alpha" | "upscale" | "matting" | "screenshot" | "segment" | "sequence" | "gif" | "webp" => json!({
             "id": id, "type": "action", "kind": kind,
             "presetId": "", "presetRevision": 1, "position": position
         }),
@@ -1911,7 +1962,9 @@ fn set_workflow_start_position(
     value: Value,
 ) -> Result<(), ServiceFailure> {
     if field == "enabled" {
-        if !value.is_boolean() { return Err(ServiceFailure::validation("enabled 必须是布尔值")); }
+        if !value.is_boolean() {
+            return Err(ServiceFailure::validation("enabled 必须是布尔值"));
+        }
         workflow_graph_mut(params)?.insert("startEnabled".into(), value);
         return Ok(());
     }
@@ -1951,27 +2004,52 @@ fn validate_and_set_workflow_graph_node_field(
     }
     match (node_type, field) {
         ("outputOverride", "override.location") => {
-            if !matches!(value.as_str(), Some("inherit" | "source" | "subdir" | "fixed")) { return Err(ServiceFailure::validation("未知输出覆盖位置")); }
+            if !matches!(
+                value.as_str(),
+                Some("inherit" | "source" | "subdir" | "fixed")
+            ) {
+                return Err(ServiceFailure::validation("未知输出覆盖位置"));
+            }
             workflow_nested_field(node, "override", "location", value)?;
         }
         ("outputOverride", "override.naming") => {
-            if !matches!(value.as_str(), Some("inherit" | "default" | "template")) { return Err(ServiceFailure::validation("未知命名覆盖方式")); }
+            if !matches!(value.as_str(), Some("inherit" | "default" | "template")) {
+                return Err(ServiceFailure::validation("未知命名覆盖方式"));
+            }
             workflow_nested_field(node, "override", "naming", value)?;
         }
-        ("outputOverride", "override.directory" | "override.subdirectory" | "override.nameTemplate") => {
-            if value.as_str().is_none_or(|text| text.len() > 4096 || text.contains('\0')) { return Err(ServiceFailure::validation("输出覆盖字段无效")); }
-            workflow_nested_field(node, "override", field.trim_start_matches("override."), value)?;
+        (
+            "outputOverride",
+            "override.directory" | "override.subdirectory" | "override.nameTemplate",
+        ) => {
+            if value
+                .as_str()
+                .is_none_or(|text| text.len() > 4096 || text.contains('\0'))
+            {
+                return Err(ServiceFailure::validation("输出覆盖字段无效"));
+            }
+            workflow_nested_field(
+                node,
+                "override",
+                field.trim_start_matches("override."),
+                value,
+            )?;
         }
         ("script", "script") | ("material", "path") => {
             let limit = if field == "script" { 262144 } else { 4096 };
-            if value.as_str().is_none_or(|text| text.len() > limit || text.contains('\0')) {
+            if value
+                .as_str()
+                .is_none_or(|text| text.len() > limit || text.contains('\0'))
+            {
                 return Err(ServiceFailure::validation("脚本或素材路径无效"));
             }
             node.insert(field.into(), value);
         }
         ("script", "inputMode") => {
             if !matches!(value.as_str(), Some("merge" | "separate")) {
-                return Err(ServiceFailure::validation("inputMode 只能是 merge 或 separate"));
+                return Err(ServiceFailure::validation(
+                    "inputMode 只能是 merge 或 separate",
+                ));
             }
             node.insert(field.into(), value);
         }
@@ -2131,12 +2209,15 @@ fn workflow_node_ports(
     let media_in = vec![("media", "media", true)];
     match node.get("type").and_then(Value::as_str) {
         Some("material") => Ok((vec![], vec![("media", "media", false)])),
-        Some("script") => Ok((media_in, vec![("media", "media", false), ("error", "error", false)])),
+        Some("script") => Ok((
+            media_in,
+            vec![("media", "media", false), ("error", "error", false)],
+        )),
         Some("outputOverride") => Ok((media_in, vec![("media", "media", false)])),
         Some("action") => {
             if !matches!(
                 node.get("kind").and_then(Value::as_str),
-                Some("backup" | "transcode" | "mix" | "check")
+                Some("backup" | "transcode" | "mix" | "check" | "alpha" | "upscale" | "matting" | "screenshot" | "segment" | "sequence" | "gif" | "webp")
             ) {
                 return Err(ServiceFailure::validation("流程动作类型无效"));
             }
@@ -2260,7 +2341,12 @@ fn validate_workflow_connection(
     target: &str,
     target_port: &str,
 ) -> Result<(), ServiceFailure> {
-    if source == WORKFLOW_START_ID && params.pointer("/graph/startEnabled").and_then(Value::as_bool) == Some(false) {
+    if source == WORKFLOW_START_ID
+        && params
+            .pointer("/graph/startEnabled")
+            .and_then(Value::as_bool)
+            == Some(false)
+    {
         return Err(ServiceFailure::validation("输入节点已删除"));
     }
     if source == target {
@@ -2352,48 +2438,129 @@ fn validate_workflow_graph_structure(
     if !require_complete {
         return Ok(());
     }
-    if !nodes.iter().any(|node| node.get("type").and_then(Value::as_str) == Some("output")) {
+    if !nodes
+        .iter()
+        .any(|node| node.get("type").and_then(Value::as_str) == Some("output"))
+    {
         return Err(ServiceFailure::validation("流程需要至少一个文件输出节点"));
     }
-    let start_enabled = params.pointer("/graph/startEnabled").and_then(Value::as_bool) != Some(false);
-    if !start_enabled && edges.iter().any(|edge| edge.get("source").and_then(Value::as_str) == Some(WORKFLOW_START_ID)) {
+    let start_enabled = params
+        .pointer("/graph/startEnabled")
+        .and_then(Value::as_bool)
+        != Some(false);
+    if !start_enabled
+        && edges
+            .iter()
+            .any(|edge| edge.get("source").and_then(Value::as_str) == Some(WORKFLOW_START_ID))
+    {
         return Err(ServiceFailure::validation("连线引用了已删除的输入节点"));
     }
     let mut reachable = HashSet::new();
-    if start_enabled { reachable.insert(WORKFLOW_START_ID.to_string()); }
+    if start_enabled {
+        reachable.insert(WORKFLOW_START_ID.to_string());
+    }
     for node in nodes {
         let kind = node.get("type").and_then(Value::as_str).unwrap_or_default();
         if kind == "material" {
-            if node.get("path").and_then(Value::as_str).is_none_or(|path| path.trim().is_empty()) { return Err(ServiceFailure::validation("素材节点未指定文件")); }
+            if node
+                .get("path")
+                .and_then(Value::as_str)
+                .is_none_or(|path| path.trim().is_empty())
+            {
+                return Err(ServiceFailure::validation("素材节点未指定文件"));
+            }
             reachable.insert(node["id"].as_str().unwrap().to_string());
         }
-        if kind == "script" && node.get("script").and_then(Value::as_str).is_none_or(|script| script.trim().is_empty() || script.chars().count() > 65536) {
+        if kind == "script"
+            && node
+                .get("script")
+                .and_then(Value::as_str)
+                .is_none_or(|script| script.trim().is_empty() || script.chars().count() > 65536)
+        {
             return Err(ServiceFailure::validation("脚本为空或超过 64K 字符"));
         }
         if kind == "script" || kind == "outputOverride" {
-            let mut pending: Vec<&str> = edges.iter().filter(|edge| edge.get("source") == node.get("id") && edge["sourcePort"] == "media").filter_map(|edge| edge["target"].as_str()).collect();
+            let mut pending: Vec<&str> = edges
+                .iter()
+                .filter(|edge| {
+                    edge.get("source") == node.get("id") && edge["sourcePort"] == "media"
+                })
+                .filter_map(|edge| edge["target"].as_str())
+                .collect();
             let mut seen = HashSet::new();
             while let Some(id) = pending.pop() {
-                if !seen.insert(id) { continue; }
-                let next = nodes.iter().find(|item| item["id"] == id).ok_or_else(|| ServiceFailure::validation("节点不存在"))?;
-                if next["type"] == "action" && (next["kind"] == "transcode" || (kind == "outputOverride" && next["kind"] == "mix")) { continue; }
-                if matches!(next["type"].as_str(), Some("output" | "action")) || (kind == "script" && matches!(next["type"].as_str(), Some("probe" | "script"))) {
-                    return Err(ServiceFailure::validation(if kind == "script" { "自定义预处理必须先连接编码节点，再输出或执行其他处理" } else { "输出设置覆盖请放在编码或混音节点之前" }));
+                if !seen.insert(id) {
+                    continue;
                 }
-                pending.extend(edges.iter().filter(|edge| edge["source"] == id && edge["targetPort"] == "media").filter_map(|edge| edge["target"].as_str()));
+                let next = nodes
+                    .iter()
+                    .find(|item| item["id"] == id)
+                    .ok_or_else(|| ServiceFailure::validation("节点不存在"))?;
+                if next["type"] == "action"
+                    && (next["kind"] == "transcode"
+                        || (kind == "outputOverride" && next["kind"] != "backup" && next["kind"] != "check"))
+                {
+                    continue;
+                }
+                if matches!(next["type"].as_str(), Some("output" | "action"))
+                    || (kind == "script"
+                        && matches!(next["type"].as_str(), Some("probe" | "script")))
+                {
+                    return Err(ServiceFailure::validation(if kind == "script" {
+                        "自定义预处理必须先连接编码节点，再输出或执行其他处理"
+                    } else {
+                        "输出设置覆盖请放在编码或混音节点之前"
+                    }));
+                }
+                pending.extend(
+                    edges
+                        .iter()
+                        .filter(|edge| edge["source"] == id && edge["targetPort"] == "media")
+                        .filter_map(|edge| edge["target"].as_str()),
+                );
             }
         }
         if kind == "outputOverride" {
             let value = &node["override"];
-            let field = match value["location"].as_str() { Some("fixed") => Some("directory"), Some("subdir") => Some("subdirectory"), _ => None };
-            if field.is_some_and(|field| value[field].as_str().is_none_or(|text| text.trim().is_empty())) { return Err(ServiceFailure::validation("输出设置覆盖节点未填写目录")); }
-            if value["naming"] == "template" && value["nameTemplate"].as_str().is_none_or(|text| text.trim().is_empty()) { return Err(ServiceFailure::validation("输出设置覆盖节点未填写命名模板")); }
+            let field = match value["location"].as_str() {
+                Some("fixed") => Some("directory"),
+                Some("subdir") => Some("subdirectory"),
+                _ => None,
+            };
+            if field.is_some_and(|field| {
+                value[field]
+                    .as_str()
+                    .is_none_or(|text| text.trim().is_empty())
+            }) {
+                return Err(ServiceFailure::validation("输出设置覆盖节点未填写目录"));
+            }
+            if value["naming"] == "template"
+                && value["nameTemplate"]
+                    .as_str()
+                    .is_none_or(|text| text.trim().is_empty())
+            {
+                return Err(ServiceFailure::validation("输出设置覆盖节点未填写命名模板"));
+            }
         }
-        if kind != "output" && !edges.iter().any(|edge| edge.get("source") == node.get("id")) {
-            return Err(ServiceFailure::validation("存在未连接后续节点或文件输出的节点"));
+        if kind != "output"
+            && !edges
+                .iter()
+                .any(|edge| edge.get("source") == node.get("id"))
+        {
+            return Err(ServiceFailure::validation(
+                "存在未连接后续节点或文件输出的节点",
+            ));
         }
-        if kind == "output" && (matches!(node.pointer("/output/mode").and_then(Value::as_str), Some("copy" | "move")) || node.pointer("/output/writeLog").and_then(Value::as_bool) == Some(true))
-            && node.pointer("/output/directory").and_then(Value::as_str).is_none_or(|path| path.trim().is_empty()) {
+        if kind == "output"
+            && (matches!(
+                node.pointer("/output/mode").and_then(Value::as_str),
+                Some("copy" | "move")
+            ) || node.pointer("/output/writeLog").and_then(Value::as_bool) == Some(true))
+            && node
+                .pointer("/output/directory")
+                .and_then(Value::as_str)
+                .is_none_or(|path| path.trim().is_empty())
+        {
             return Err(ServiceFailure::validation("文件输出节点未选择目录"));
         }
     }
@@ -2450,10 +2617,8 @@ fn start_task(
     scope: &str,
 ) -> Result<DispatchOutcome, ServiceFailure> {
     ensure_actor(request, &[Actor::Agent])?;
-    if scope != "selected" {
-        return Err(ServiceFailure::validation(
-            "Agent CLI 任务只允许使用 --scope selected",
-        ));
+    if !matches!(scope, "selected" | "all") {
+        return Err(ServiceFailure::validation("任务范围必须为 selected 或 all"));
     }
     if state.tasks.iter().any(|task| {
         matches!(
@@ -2470,7 +2635,7 @@ fn start_task(
         "encode" => "encode",
         "mix" => "mix",
         "check" => "check",
-        "alpha" => "alpha",
+        "alpha" | "upscale" | "matting" => function,
         "screenshot" | "gif" | "webp" | "segment" | "sequence" => function,
         "backup" => "backup",
         "workflow" => "workflow",
@@ -2481,7 +2646,10 @@ fn start_task(
             ))
         }
     };
-    let input_paths = if matches!(function, "backup" | "workflow") {
+    let roots: Vec<String> = state.sources.iter().map(|s| s.path.clone()).collect();
+    let input_paths = if scope == "all" {
+        &roots
+    } else if matches!(function, "backup" | "workflow") {
         &state.selected_source_paths
     } else {
         &state.selected_paths
@@ -2517,7 +2685,7 @@ fn start_task(
         preset_snapshots,
         scope: scope.to_string(),
         input_paths: input_paths.clone(),
-        input_units: derive_input_units(state),
+        input_units: if scope == "all" { input_units_for(state, &roots) } else { derive_input_units(state) },
         status: "requested".into(),
         progress: 0.0,
         detail: "等待 GUI 接收任务".into(),
@@ -2580,6 +2748,37 @@ fn collect_check_reference(
     Ok(())
 }
 
+fn collect_references(
+    state: &StoredState, kind: &str, params: &Value,
+    snapshots: &mut Vec<PresetSnapshot>, seen: &mut HashSet<String>,
+) -> Result<(), ServiceFailure> {
+    match kind {
+        "check" => collect_check_reference(state, params, snapshots, seen)?,
+        "segment" => {
+            let id = params["clipPresetId"].as_str().filter(|s| !s.is_empty())
+                .ok_or_else(|| ServiceFailure::validation("片段需要 clipPresetId 指向编码预设"))?;
+            collect_task_preset(state, id, "encode", None, snapshots, seen)?;
+        }
+        "alpha" | "matting" => {
+            let keys: &[&str] = match (kind, params["direction"].as_str(), params["videoMode"].as_str()) {
+                ("alpha", Some("decompose"), _) if params["decomposeMode"] == "stack" => &["decomposeEncoding"],
+                ("alpha", Some("decompose"), _) => &["decomposeEncoding", "decomposeMaskEncoding"],
+                ("alpha", _, _) => &["composeEncoding"],
+                (_, _, Some("split")) => &["opaqueEncoding", "maskEncoding"],
+                (_, _, Some("stack")) => &["opaqueEncoding"],
+                _ => &["transparentEncoding"],
+            };
+            for key in keys {
+                if let Some(id) = params[*key].as_str().and_then(|v| v.strip_prefix("preset:")) {
+                    collect_task_preset(state, id, "encode", None, snapshots, seen)?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn collect_workflow_task_presets(
     state: &StoredState,
     nodes: &[Value],
@@ -2599,7 +2798,7 @@ fn collect_workflow_task_presets(
             "backup" => "backup",
             "transcode" => "encode",
             "mix" => "mix",
-            "check" => "check",
+            kind if agent_schema::is_preset_type(kind) && !matches!(kind, "workflow" | "encode") => kind,
             _ => return Err(ServiceFailure::validation("流程包含未知动作")),
         };
         let preset_id = node
@@ -2623,9 +2822,7 @@ fn collect_workflow_task_presets(
                 "流程引用了移动源文件的备份预设",
             ));
         }
-        if kind == "check" {
-            collect_check_reference(state, &preset.params, snapshots, seen)?;
-        }
+        collect_references(state, kind, &preset.params, snapshots, seen)?;
     }
     Ok(())
 }
@@ -2637,14 +2834,8 @@ fn collect_agent_task_preset_snapshots(
 ) -> Result<Vec<PresetSnapshot>, ServiceFailure> {
     let mut snapshots = vec![main_preset.clone()];
     let mut seen = HashSet::from([main_preset.id.clone()]);
-    if function == "segment" {
-        let encode_id = main_preset.params.get("clipPresetId").and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| ServiceFailure::validation("片段需要 clipPresetId 指向编码预设"))?;
-        collect_task_preset(state, encode_id, "encode", None, &mut snapshots, &mut seen)?;
-    } else if function == "check" {
-        collect_check_reference(state, &main_preset.params, &mut snapshots, &mut seen)?;
-    } else if function == "workflow" {
+    collect_references(state, function, &main_preset.params, &mut snapshots, &mut seen)?;
+    if function == "workflow" {
         let nodes = main_preset
             .params
             .pointer("/graph/nodes")
@@ -2747,14 +2938,22 @@ fn update_task(
     if status == "completed" {
         let mut hashes = BTreeMap::new();
         for path in &task.output_paths {
-            if task.function == "sequence" {
+            if task.input_paths.iter().any(|input| same_path(path, input)) {
+                continue;
+            }
+            if task.function == "sequence" || (task.function == "workflow" && Path::new(path).is_dir()) {
                 let dir = Path::new(path);
                 ensure_frame_directory(dir)?;
                 for entry in std::fs::read_dir(dir).map_err(|e| undo_conflict(e.to_string()))? {
                     let frame = entry.map_err(|e| undo_conflict(e.to_string()))?.path();
                     let name = frame.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-                    let numbered = name.strip_prefix("frame_").is_some_and(|n| n.len() >= 6 && n.bytes().all(|b| b.is_ascii_digit()));
-                    let image = matches!(frame.extension().and_then(|s| s.to_str()), Some("jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff"));
+                    let numbered = name
+                        .strip_prefix("frame_")
+                        .is_some_and(|n| n.len() >= 6 && n.bytes().all(|b| b.is_ascii_digit()));
+                    let image = matches!(
+                        frame.extension().and_then(|s| s.to_str()),
+                        Some("jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff")
+                    );
                     if numbered && image && frame.is_file() && !frame.is_symlink() {
                         hashes.insert(frame.to_string_lossy().into_owned(), hash_file(&frame)?);
                     }
@@ -2797,8 +2996,15 @@ fn validate_agent_workflow(state: &StoredState, params: &Value) -> Result<(), Se
     for node in nodes {
         if node.get("type").and_then(Value::as_str) == Some("material") {
             let path = node.get("path").and_then(Value::as_str).unwrap_or_default();
-            if !state.selected_paths.iter().chain(state.selected_source_paths.iter()).any(|selected| selected == path) {
-                return Err(ServiceFailure::validation("Agent 流程中的指定素材必须先在素材列表中勾选"));
+            if !state
+                .selected_paths
+                .iter()
+                .chain(state.selected_source_paths.iter())
+                .any(|selected| selected == path)
+            {
+                return Err(ServiceFailure::validation(
+                    "Agent 流程中的指定素材必须先在素材列表中勾选",
+                ));
             }
         }
         if node.get("type").and_then(Value::as_str) == Some("action")
@@ -2838,9 +3044,13 @@ fn ensure_frame_directory(path: &Path) -> Result<(), ServiceFailure> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 { return Err(undo_conflict("序列帧目录已被重定向")); }
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err(undo_conflict("序列帧目录已被重定向"));
+        }
     }
-    if !meta.is_dir() || meta.is_symlink() { return Err(undo_conflict("无效序列帧目录")); }
+    if !meta.is_dir() || meta.is_symlink() {
+        return Err(undo_conflict("无效序列帧目录"));
+    }
     Ok(())
 }
 
@@ -2875,6 +3085,7 @@ fn undo_latest(
     transaction: &Transaction<'_>,
     state: &mut StoredState,
     request: &AgentRequest,
+    confirm: Option<&str>,
 ) -> Result<DispatchOutcome, ServiceFailure> {
     ensure_actor(request, &[Actor::Agent])?;
     let record = transaction
@@ -2902,6 +3113,16 @@ fn undo_latest(
         ));
     };
     let payload: UndoPayload = serde_json::from_str(&undo_json)?;
+    if let UndoPayload::TaskStart { task_id } = &payload {
+        let task = state.tasks.iter().find(|task| &task.id == task_id);
+        let impact = json!({"undo": operation_id, "task":task_id, "status": task.map(|t| &t.status),
+            "outputs": task.map(|t| &t.output_paths), "hashes": state.task_output_hashes.get(task_id)});
+        if let Some(preview) = preview_change(transaction, request, confirm, impact)? {
+            return Ok(preview);
+        }
+    } else if confirm.is_some() {
+        return Err(ServiceFailure::validation("待撤回操作已变化"));
+    }
     let (result, revision) = apply_undo(state, &payload)?;
     transaction.execute(
         "UPDATE agent_operations SET status = 'undone' WHERE operation_id = ?1",
@@ -3182,9 +3403,14 @@ fn undo_task_start(
                         "任务没有可验证的输出哈希，拒绝删除",
                     )
                 })?;
-            let sequence = state.tasks[index].function == "sequence";
-            if sequence {
-                for dir in &state.tasks[index].output_paths { ensure_frame_directory(Path::new(dir))?; }
+            let task = &state.tasks[index];
+            let mut frame_dirs = Vec::new();
+            for dir in &task.output_paths {
+                if task.function == "sequence" || (task.function == "workflow" &&
+                    hashes.keys().any(|path| Path::new(path).parent() == Some(Path::new(dir)))) {
+                    ensure_frame_directory(Path::new(dir))?;
+                    frame_dirs.push(dir);
+                }
             }
             for (path, expected_hash) in &hashes {
                 let path_ref = Path::new(path);
@@ -3196,11 +3422,9 @@ fn undo_task_start(
                 }
             }
             remove_outputs_transactionally(hashes.keys().map(PathBuf::from).collect())?;
-            if sequence {
-                for dir in &state.tasks[index].output_paths {
-                    // Remove only an empty output directory, preserving any later additions.
-                    let _ = std::fs::remove_dir(dir);
-                }
+            for dir in frame_dirs {
+                // Preserve any later additions.
+                let _ = std::fs::remove_dir(dir);
             }
             let task = &mut state.tasks[index];
             task.status = "undone".into();
@@ -3394,11 +3618,16 @@ mod tests {
 
     #[test]
     fn output_hashing_fits_a_small_ui_thread_stack() {
-        let path = std::env::temp_dir().join(format!("shadowencoder-hash-{}.txt", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("shadowencoder-hash-{}.txt", std::process::id()));
         std::fs::write(&path, b"abc").unwrap();
         let input = path.clone();
-        let hash = std::thread::Builder::new().stack_size(128 * 1024)
-            .spawn(move || hash_file(&input).unwrap()).unwrap().join().unwrap();
+        let hash = std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(move || hash_file(&input).unwrap())
+            .unwrap()
+            .join()
+            .unwrap();
         std::fs::remove_file(path).unwrap();
         assert_eq!(hash, "900150983cd24fb0d6963f7d28e17f72");
     }
@@ -3466,22 +3695,72 @@ mod tests {
     #[test]
     fn script_and_material_nodes_support_revision_undo_and_completeness_checks() {
         let service = AgentService::open_in_memory();
-        let workflow = create_preset_of_type(&service, "create-script-workflow", "script-session", "workflow", "Script");
-        let add = service.handle(request("add-script", "script-session", Some(workflow.revision),
-            AgentCommand::WorkflowNodeAdd { workflow_id: workflow.id.clone(), kind: "script".into() }));
+        let workflow = create_preset_of_type(
+            &service,
+            "create-script-workflow",
+            "script-session",
+            "workflow",
+            "Script",
+        );
+        let add = service.handle(request(
+            "add-script",
+            "script-session",
+            Some(workflow.revision),
+            AgentCommand::WorkflowNodeAdd {
+                workflow_id: workflow.id.clone(),
+                kind: "script".into(),
+            },
+        ));
         assert!(add.ok, "{:?}", add.error);
-        let node_id = add.result.as_ref().unwrap().pointer("/change/nodeId").unwrap().as_str().unwrap().to_string();
+        let node_id = add
+            .result
+            .as_ref()
+            .unwrap()
+            .pointer("/change/nodeId")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
         let revision = add.receipt.unwrap().entity_revision.unwrap();
-        let set = service.handle(request("write-script", "script-session", Some(revision),
-            AgentCommand::WorkflowNodeSet { workflow_id: workflow.id.clone(), node_id: node_id.clone(), field: "script".into(),
-                value: json!("return {filterComplex:'[0:v]null[out]',duration:1};") }));
+        let set = service.handle(request(
+            "write-script",
+            "script-session",
+            Some(revision),
+            AgentCommand::WorkflowNodeSet {
+                workflow_id: workflow.id.clone(),
+                node_id: node_id.clone(),
+                field: "script".into(),
+                value: json!("return {filterComplex:'[0:v]null[out]',duration:1};"),
+            },
+        ));
         assert!(set.ok, "{:?}", set.error);
-        let stale = service.handle(request("stale-script", "script-session", Some(revision),
-            AgentCommand::WorkflowNodeSet { workflow_id: workflow.id.clone(), node_id, field: "script".into(), value: json!("bad") }));
+        let stale = service.handle(request(
+            "stale-script",
+            "script-session",
+            Some(revision),
+            AgentCommand::WorkflowNodeSet {
+                workflow_id: workflow.id.clone(),
+                node_id,
+                field: "script".into(),
+                value: json!("bad"),
+            },
+        ));
         assert_eq!(stale.error.unwrap().code, error_code::REVISION_CONFLICT);
-        let undo = service.handle(request("undo-script", "script-session", None, AgentCommand::Undo));
+        let undo = service.handle(request(
+            "undo-script",
+            "script-session",
+            None,
+            AgentCommand::Undo { confirm: None },
+        ));
         assert!(undo.ok, "{:?}", undo.error);
-        let check = service.handle(request("validate-script", "script-session", None, AgentCommand::WorkflowValidate { workflow_id: workflow.id }));
+        let check = service.handle(request(
+            "validate-script",
+            "script-session",
+            None,
+            AgentCommand::WorkflowValidate {
+                workflow_id: workflow.id,
+            },
+        ));
         assert_eq!(check.error.unwrap().code, error_code::VALIDATION_ERROR);
         let params = json!({"graph": {"startEnabled":false,"nodes":[
             {"id":"m","type":"material","path":"clip.mov"},
@@ -3526,6 +3805,32 @@ mod tests {
     }
 
     #[test]
+    fn deletion_requires_a_matching_single_use_preview() {
+        let service = AgentService::open_in_memory();
+        let p = create_preset(&service, "new", "a", "测试");
+        let delete = |id, session, confirm| service.handle(request(id, session, Some(p.revision),
+            AgentCommand::PresetDelete { preset_id: p.id.clone(), confirm }));
+        let preview = delete("preview", "a", None);
+        assert!(preview.receipt.is_none());
+        let token = preview.result.unwrap()["token"].as_str().unwrap().to_owned();
+        assert!(!delete("other", "b", Some(token.clone())).ok);
+        assert!(delete("confirm", "a", Some(token.clone())).receipt.is_some());
+        assert!(service.handle(request("restore", "a", None, AgentCommand::Undo { confirm: None })).ok);
+        assert!(!delete("replay", "a", Some(token)).ok);
+    }
+
+    #[test]
+    fn all_action_nodes_can_be_created() {
+        for kind in agent_schema::PRESET_TYPES {
+            if kind == "workflow" { continue; }
+            let kind = if kind == "encode" { "transcode" } else { kind };
+            let node = create_workflow_graph_node("node", kind, 0).unwrap();
+            assert_eq!(node["kind"], kind);
+            assert_eq!(node["type"], "action");
+        }
+    }
+
+    #[test]
     fn undo_refuses_to_overwrite_later_field_change() {
         let service = AgentService::open_in_memory();
         let preset = create_preset(&service, "create-a", "session-a", "代理");
@@ -3552,7 +3857,7 @@ mod tests {
         ));
         assert!(second.ok);
 
-        let undo = service.handle(request("undo-a", "session-a", None, AgentCommand::Undo));
+        let undo = service.handle(request("undo-a", "session-a", None, AgentCommand::Undo { confirm: None }));
         assert!(!undo.ok);
         assert_eq!(undo.error.unwrap().code, error_code::UNDO_CONFLICT);
     }
@@ -3950,13 +4255,38 @@ mod tests {
         assert!(connected.ok, "{:?}", connected.error);
         workflow_revision = connected.receipt.unwrap().entity_revision.unwrap();
 
-        let added_output = service.handle(request("add-output", "session-a", Some(workflow_revision),
-            AgentCommand::WorkflowNodeAdd { workflow_id: workflow.id.clone(), kind: "output".into() }));
+        let added_output = service.handle(request(
+            "add-output",
+            "session-a",
+            Some(workflow_revision),
+            AgentCommand::WorkflowNodeAdd {
+                workflow_id: workflow.id.clone(),
+                kind: "output".into(),
+            },
+        ));
         assert!(added_output.ok, "{:?}", added_output.error);
-        let output_id = added_output.result.as_ref().unwrap().pointer("/change/nodeId").unwrap().as_str().unwrap().to_string();
+        let output_id = added_output
+            .result
+            .as_ref()
+            .unwrap()
+            .pointer("/change/nodeId")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
         workflow_revision = added_output.receipt.unwrap().entity_revision.unwrap();
-        let connected_output = service.handle(request("connect-output", "session-a", Some(workflow_revision),
-            AgentCommand::WorkflowEdgeAdd { workflow_id: workflow.id.clone(), source: node_id.clone(), source_port: "media".into(), target: output_id, target_port: "media".into() }));
+        let connected_output = service.handle(request(
+            "connect-output",
+            "session-a",
+            Some(workflow_revision),
+            AgentCommand::WorkflowEdgeAdd {
+                workflow_id: workflow.id.clone(),
+                source: node_id.clone(),
+                source_port: "media".into(),
+                target: output_id,
+                target_port: "media".into(),
+            },
+        ));
         assert!(connected_output.ok, "{:?}", connected_output.error);
         workflow_revision = connected_output.receipt.unwrap().entity_revision.unwrap();
 

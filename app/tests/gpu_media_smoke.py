@@ -1,8 +1,7 @@
-"""Run from the ComfyUI Python environment with a local ComfyUI server already running."""
+"""Build test fixtures with Pillow for the native Windows inference tests."""
 
 import os
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -43,19 +42,23 @@ def run(folder):
     tools = repo / "ffmpeg/win"
     original, transparent = portrait(folder)
     video = folder / "合成 短片.mp4"
+    # Exercise a full temporal prefix, body and partial tail at a small raster.
+    temporal = os.environ.get("SHADOW_TEST_CUDA") in ("recavsr", "flashvsr_plus")
+    seconds, side = ("3.875", 128) if temporal else ("1", 256)
     subprocess.run([
-        tools / "ffmpeg.exe", "-nostdin", "-v", "error", "-loop", "1", "-framerate", "8",
-        "-i", original, "-f", "lavfi", "-i", "sine=f=440:d=1", "-t", "1",
-        "-vf", "scale=272:272,crop=256:256:2*n:4", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        tools / "ffmpeg.exe", "-nostdin", "-v", "error", "-filter_threads", "1", "-loop", "1", "-framerate", "8",
+        "-i", original, "-f", "lavfi", "-i", f"sine=f=440:d={seconds}", "-t", seconds,
+        "-vf", f"scale={side+16}:{side+16},crop={side}:{side}:mod(2*n\\,16):4",
+        "-c:v", "libx264", "-threads:v", "1", "-pix_fmt", "yuv420p",
         "-c:a", "aac", video,
     ], check=True)
     env = os.environ.copy()
     env.setdefault("SHADOW_MATTING_TEST_MODELS", env.get("SHADOW_MATTING_MODEL_DIR")
                    or str(Path(env["LOCALAPPDATA"]) / "com.shadowencoder.app/matting-models"))
+    env.setdefault("SHADOW_UPSCALE_TEST_MODELS", env["SHADOW_MATTING_TEST_MODELS"])
     env.update(
         SHADOW_RUNTIME_FFMPEG=str(tools / "ffmpeg.exe"),
         SHADOW_RUNTIME_FFPROBE=str(tools / "ffprobe.exe"),
-        SHADOW_UPSCALE_PYTHON=sys.executable,
         SHADOW_MATTING_TEST_PORTRAIT=str(original),
         SHADOW_UPSCALE_TEST_IMAGE=str(transparent),
         SHADOW_MATTING_TEST_VIDEO=str(video),
@@ -65,7 +68,7 @@ def run(folder):
     )
     subprocess.run([
         "cargo", "test", "--locked", "--bin", "shadowencoder", "--", "--ignored",
-        "--nocapture", "--test-threads=1", "directml_", "real_worker_image_and_video",
+        "--nocapture", "--test-threads=1", *(["native_image_and_video"] if env.get("SHADOW_UPSCALE_ONLY") else ["directml_", "native_image_and_video"]),
     ], cwd=repo / "app/src-tauri", env=env, check=True)
 
 

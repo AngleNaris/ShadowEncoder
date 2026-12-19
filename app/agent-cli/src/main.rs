@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+const CATALOG: &str = include_str!("../resources/commands.json");
 const SKILL: &str = include_str!("../resources/shadowencoder-cli-skill.md");
 static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -34,7 +35,22 @@ fn main() {
     match parsed {
         ParsedCommand::Local(text) => print!("{text}"),
         ParsedCommand::Request(command, expected_revision) => {
-            let response = send(command, expected_revision);
+            let export = match &command {
+                AgentCommand::Desktop { action, args, .. } if action == "preset export" => args.get(1).cloned(),
+                _ => None,
+            };
+            let mut response = send(command, expected_revision);
+            if let Some(path) = export.filter(|_| response.ok) {
+                let save = || -> Result<(), String> {
+                    let data = serde_json::to_vec_pretty(&response.result).map_err(|e| e.to_string())?;
+                    let mut file = std::fs::OpenOptions::new().create_new(true).write(true).open(&path).map_err(|e| e.to_string())?;
+                    file.write_all(&data).map_err(|e| e.to_string())
+                };
+                match save() {
+                    Ok(()) => response.result = Some(serde_json::json!({"path":path})),
+                    Err(e) => response = local_error_response(&e),
+                }
+            }
             print_response(&response);
             if !response.ok {
                 std::process::exit(2);
@@ -60,8 +76,52 @@ fn parse_args(args: &[String]) -> Result<ParsedCommand, String> {
             PROTOCOL_VERSION
         )));
     }
+    if args == ["help", "--json"] || args == ["--help", "--json"] || args == ["capabilities"] || args == ["capabilities", "--json"] {
+        return Ok(ParsedCommand::Local(CATALOG.into()));
+    }
+    let json = args.iter().any(|s| s == "--json");
     let args = strip_output_flags(args);
     let words = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let catalog: Value = serde_json::from_str(CATALOG).map_err(|e| e.to_string())?;
+    let commands = catalog["commands"].as_array().unwrap();
+    if let ["help", "command", path @ ..] = words.as_slice() {
+        if let Some(info) = commands.iter().find(|c| c["name"] == path.join(" ")) {
+            if json || info["desktop"] == true {
+                return Ok(ParsedCommand::Local(format!("{}\n", info)));
+            }
+        }
+    }
+    if let [domain, verb, tail @ ..] = words.as_slice() {
+        let action = format!("{domain} {verb}");
+        if let Some(info) = commands.iter().find(|c| c["desktop"] == true && c["name"] == action) {
+            if tail == ["--help"] || tail == ["-h"] {
+                return Ok(ParsedCommand::Local(format!("{}\n", info)));
+            }
+            let usage = info["usage"].as_str().unwrap();
+            let n = info["params"].as_array().unwrap().len();
+            if tail.len() < n || tail[..n].iter().any(|v| v.is_empty() || v.starts_with("--")) {
+                return Err(format!("用法: {usage}"));
+            }
+            let (values, flags) = tail.split_at(n);
+            let mut args: Vec<String> = values.iter().map(|v| v.to_string()).collect();
+            let mut allowed = Vec::new();
+            let revision = if info["revision"] == true {
+                allowed.push("--revision");
+                Some(required_i64_flag(flags, "--revision")?)
+            } else { None };
+            if info["previewRequired"] == true { allowed.push("--confirm"); }
+            ensure_only_flags(flags, &allowed)?;
+            let confirm = optional_flag(flags, "--confirm")?.map(str::to_owned);
+            if action == "preset import" {
+                let file = std::fs::File::open(&args[1]).map_err(|e| e.to_string())?;
+                let mut data = String::new();
+                file.take(MAX_MESSAGE_BYTES as u64 + 1).read_to_string(&mut data).map_err(|e| e.to_string())?;
+                if data.len() > MAX_MESSAGE_BYTES { return Err("导入文件超过 IPC 限制".into()); }
+                args[1] = data;
+            }
+            return Ok(request(AgentCommand::Desktop { action, args, confirm }, revision));
+        }
+    }
     match words.as_slice() {
         ["help" | "--help" | "-h"] => Ok(ParsedCommand::Local(SKILL.to_string())),
         [path @ .., "--help" | "-h"] => Ok(ParsedCommand::Local(
@@ -93,7 +153,10 @@ fn parse_args(args: &[String]) -> Result<ParsedCommand, String> {
             None,
         )),
         ["history", "list"] => Ok(request(AgentCommand::HistoryList, None)),
-        ["undo"] => Ok(request(AgentCommand::Undo, None)),
+        ["undo", rest @ ..] => {
+            ensure_only_flags(rest, &["--confirm"])?;
+            Ok(request(AgentCommand::Undo { confirm: optional_flag(rest, "--confirm")?.map(str::to_owned) }, None))
+        }
         ["watch", rest @ ..] => {
             let after = optional_i64_flag(rest, "--after")?;
             ensure_only_flags(rest, &["--after"])?;
@@ -127,7 +190,7 @@ fn parse_args(args: &[String]) -> Result<ParsedCommand, String> {
             AgentCommand::PresetSetField {
                 preset_id: (*preset_id).to_string(),
                 field: (*field).to_string(),
-                value: parse_scalar(value)?,
+                value: if *field == "downsampleChoice" { Value::String((*value).into()) } else { parse_scalar(value)? },
             },
             Some(required_revision(rest)?),
         )),
@@ -147,12 +210,13 @@ fn parse_args(args: &[String]) -> Result<ParsedCommand, String> {
             },
             Some(required_revision(rest)?),
         )),
-        ["preset", "delete", preset_id, rest @ ..] => Ok(request(
-            AgentCommand::PresetDelete {
+        ["preset", "delete", preset_id, rest @ ..] => {
+            ensure_only_flags(rest, &["--revision", "--confirm"])?;
+            Ok(request(AgentCommand::PresetDelete {
                 preset_id: (*preset_id).to_string(),
-            },
-            Some(required_revision(rest)?),
-        )),
+                confirm: optional_flag(rest, "--confirm")?.map(str::to_owned),
+            }, Some(required_i64_flag(rest, "--revision")?)))
+        }
         ["source", "add", path] => Ok(request(
             AgentCommand::SourceAdd {
                 path: (*path).to_string(),
@@ -506,10 +570,13 @@ fn exchange<S: Read + Write>(
 }
 
 fn print_response(response: &AgentResponse) {
-    println!(
-        "{}",
-        serde_json::to_string_pretty(response).unwrap_or_else(|_| "{}".into())
-    );
+    let mut output = serde_json::to_value(response).unwrap_or_default();
+    if let Some(code) = output["error"]["code"].as_str() {
+        let catalog: Value = serde_json::from_str(CATALOG).unwrap_or_default();
+        let recovery = catalog["recovery"][code].as_str().unwrap_or("Inspect status, help --json and the current object before retrying.");
+        output["error"]["recovery"] = Value::String(recovery.into());
+    }
+    println!("{}", serde_json::to_string_pretty(&output).unwrap_or_else(|_| "{}".into()));
 }
 
 fn print_local_error(message: &str) {
@@ -529,10 +596,10 @@ fn command_help(command: &str) -> &'static str {
         "preset set" => "preset set <preset-id> <field> <value> --revision <n>\n修改一个标量字段。数组和对象会被拒绝；布尔值使用不带引号的小写 true 或 false。\n",
         "preset item-add" => "preset item-add <preset-id> <field> <value> --revision <n>\n向允许的列表字段添加一项。\n",
         "preset item-remove" => "preset item-remove <preset-id> <field> <item-id> --revision <n>\n按 preset show 返回的 itemId 移除一项。\n",
-        "workflow node-add" => "workflow node-add <workflow-id> <kind> --revision <n>\n添加节点。kind 支持 backup、transcode、mix、check、filter、long_edge、frame_rate、list_index、reverse_index、count、math、compare、boolean、gate、output、material、script。\n",
+        "workflow node-add" => "workflow node-add <workflow-id> <kind> --revision <n>\n添加节点。kind 支持 backup、transcode、mix、check、alpha、upscale、matting、segment、screenshot、gif、webp、sequence、outputOverride、filter、long_edge、frame_rate、list_index、reverse_index、count、math、compare、boolean、gate、output、material、script。\n",
         "workflow script-set" => "workflow script-set <workflow-id> <node-id> --file <utf8.js> --revision <n>\n从 UTF-8 文件更新高级自定义脚本。\n",
         "workflow validate" => "workflow validate <workflow-id> [--json]\n检查流程结构与必要输入、输出。\n",
-        "task start" => "task start <function> --preset <preset-id> --scope selected --revision <n>\n请求 GUI 执行一个非破坏任务。\n",
+        "task start" => "task start <function> --preset <preset-id> --scope selected|all --revision <n>\n请求 GUI 执行一个非破坏任务。\n",
         "undo" => "undo\n撤回当前 Agent session 最近一个仍可安全撤回的操作。\n",
         _ => SKILL,
     }
@@ -544,6 +611,27 @@ mod tests {
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn catalog_and_confirmation_grammar_are_available_offline() {
+        let ParsedCommand::Local(help) = parse_args(&strings(&["help", "--json"])).unwrap() else { panic!() };
+        let catalog: Value = serde_json::from_str(&help).unwrap();
+        assert_eq!(catalog["functions"].as_array().unwrap().len(), 13);
+        for info in catalog["commands"].as_array().unwrap() {
+            let mut args = strings(&["help", "command"]);
+            args.extend(info["name"].as_str().unwrap().split_whitespace().map(str::to_string));
+            args.push("--json".into());
+            let ParsedCommand::Local(help) = parse_args(&args).unwrap() else { panic!() };
+            assert_eq!(&serde_json::from_str::<Value>(&help).unwrap(), info);
+        }
+        assert!(parse_args(&strings(&["model","verify","m","--confirm","t"])).is_err());
+        assert!(parse_args(&strings(&["backup","move","id"])).is_err());
+        assert!(parse_args(&strings(&["model","remove","m","--confirm","t"])).is_ok());
+        assert!(parse_args(&strings(&["workflow","run","id","--revision","3","--confirm","t"])).is_ok());
+        let ParsedCommand::Request(AgentCommand::PresetSetField { value, .. }, _) =
+            parse_args(&strings(&["preset","set","id","downsampleChoice","0.25","--revision","1"])).unwrap() else { panic!() };
+        assert_eq!(value, "0.25");
     }
 
     #[test]

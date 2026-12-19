@@ -49,6 +49,8 @@ test('左侧导航彻底移除分类并按 13 项创作者逻辑扁平排序', a
     'dit-backup',
     'dit-workflow',
   ]);
+  assert.match(app, /se-settings-pages[\s\S]*<ModelManager /);
+  assert.match(theme, /\.se-rail-nav > \.se-rail-item\s*\{\s*height: 52px/);
   assert.doesNotMatch(icons, /<rect[^>]*rx=/);
 });
 
@@ -175,6 +177,17 @@ test('matting.ts 模型自动推荐、体积与指标格式化及扩展名过滤
   assert.equal(matting.MATTING_MODEL_META.birefnet_matting.supportsTemporal, true);
 });
 
+test('超分倍率跟随模型，旧后端与固定模型只用 2×', async () => {
+  const { upscaleFactor, upscaleSuffix } = await loadTsModule('../src/lib/upscale.ts');
+  const model = { suffix: '_Kandinsky_2x', scales: [1, 2, 4] };
+  assert.equal(upscaleFactor(model, 4), 4);
+  assert.equal(upscaleFactor(model, 3), 2);
+  assert.equal(upscaleFactor({ scales: [2] }, 4), 2);
+  assert.equal(upscaleFactor({}, 4), 2);
+  assert.equal(upscaleSuffix(model, 4), '_Kandinsky_4x');
+  assert.equal(upscaleSuffix(null, 2), '_RealESRGAN_2x');
+});
+
 test('upscale.ts 按所选媒体类型严格校验图片/视频模型就绪态', async () => {
   const mediaExtensions = await loadTsModule('../src/lib/mediaExtensions.ts');
   const upscale = await loadTsModule('../src/lib/upscale.ts', {
@@ -231,9 +244,9 @@ test('upscale.ts 按所选媒体类型严格校验图片/视频模型就绪态',
   assert.equal(vidCheck.ready, false);
   assert.match(vidCheck.reason, /ReCaVSR INT8/);
 
-  // ComfyUI 未连接时拦截并给出单一原因
+  // 本地运行环境缺失时拦截并给出单一原因
   const offline = evaluateUpscaleTargetReadiness({
-    status: { gpu: 'RTX 5060 Ti', connected: false, reason: '请启动本机 ComfyUI', models: [] },
+    status: { gpu: 'RTX 5060 Ti', connected: false, reason: '请安装 ONNX Runtime', models: [] },
     statusLoading: false,
     statusError: null,
     selectedImageModel: null,
@@ -241,7 +254,7 @@ test('upscale.ts 按所选媒体类型严格校验图片/视频模型就绪态',
     targetPaths: ['a.png'],
   });
   assert.equal(offline.ready, false);
-  assert.match(offline.reason, /ComfyUI/);
+  assert.match(offline.reason, /ONNX Runtime/);
 });
 
 test('ffmpeg.ts parseVideoInfo 优先使用后端 has_alpha 且不误把 ProRes 422 标为透明', async () => {

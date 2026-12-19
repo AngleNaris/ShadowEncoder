@@ -52,3 +52,7 @@ rustup-init.exe
 # 临时/日志文件
 app/err.txt
 *.timestamp-*.mjs
+
+.mancode-history/
+__pycache__/
+docs/review-shots/

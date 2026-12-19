@@ -36,7 +36,7 @@
     },
     {
       "id": "preset-system",
-      "title": "11 类统一预设系统",
+      "title": "13 类统一预设系统",
       "global": true
     },
     {
@@ -86,16 +86,17 @@
 ---
 
 <!-- starcode:section preset-system -->
-## 2. 11 类统一预设系统
+## 2. 13 类统一预设系统
 
 ### 2.1 预设分类与唯一存储源
 
-当前共管理 11 类独立预设（`PRESET_TYPES`）：`encode`、`mix`、`check`、`alpha`、`screenshot`、`segment`、`gif`、`webp`、`sequence`、`backup`、`workflow`。
+当前共管理 13 类独立预设（`PRESET_TYPES`）：`encode`、`mix`、`check`、`alpha`、`upscale`、`matting`、`screenshot`、`segment`、`gif`、`webp`、`sequence`、`backup`、`workflow`。
 
 - **权威存储**：已从旧 `localStorage`（`shadowencoder.presets.v2`）迁移至 Rust `shadowencoder-agent-core` 托管的 SQLite 数据库（前端首次启动执行一次内部迁移命令 `preset.migrate` 后即停止写 `localStorage`）。
-- **空预设出厂原则**：Fresh install 状态下 11 类预设全部为空，并自动清理历史遗留的 `*-default-*` 内置预设 ID。
+- **空预设出厂原则**：Fresh install 状态下 13 类预设全部为空，并自动清理历史遗留的 `*-default-*` 内置预设 ID。
 - **版本感知（`revision`）**：每个预设维护递增整型 `revision`，流程节点引用预设时记录其版本并在变化时可感知。
 - **UI 规则共享**：主界面与预设管理弹窗共用 `presetUiRules.ts`（显隐与禁用状态一致）与 `BackupFields` 等组件；预设列表支持拖拽排序并持久化；**导出 JSON** 通过 Rust `export_presets` 调用原生保存对话框（避开 WebView2 拦截 `<a download>`），**导入 JSON** 通过前端隐藏 `<input type="file" accept="application/json,.json">` 文件选择器读取。
+- **导入兼容性**。支持当前导出的 `{type, presets}` 和预设数组。转码页还支持手动导入 [1.0 预设文件](../../app/presets.json)，依次追加 `defaults` 和 `custom`，每条生成新 ID。此旧格式的 `audioOnly: true` 按静音视频处理，`scale` 按长边处理。类型不匹配或参数结构无效时整批拒绝导入。
 
 ---
 
@@ -119,12 +120,13 @@
 
 ### 4.1 节点图与类型化端口（`workflowGraph.ts` + `@xyflow/react`）
 
+- 画布左上角加号或空白处右键可搜索节点。回车添加，展开箭头编辑参数，右键可复制或聚焦，复制保留参数并分配新 ID，连线可点击两端完成。
 - **触发方式**：手动启动，或「插入可移动卷」监听（按卷标关键字匹配 + 挂载稳定防抖等待 + 停止即撤回监听）。
 - **5 类强类型端口**：`media`、`bool`、`number`、`report`、`error`；连线校验拒绝未知端口、类型不匹配、重复边、自环与环路（DAG）。
 - **节点类型清单**：
   1. 默认输入起点 `__workflow_start__`（支持删除与恢复）
   2. 独立素材输入 `material`（绑定单个文件路径，可从素材列表拖入画布）
-  3. 动作节点 `backup` / `transcode` / `mix` / `check`（各自绑定对应类型的预设 ID + revision，支持单独失败策略 `stop`/`continue`）
+  3. 动作节点 `backup` / `transcode` / `mix` / `check` / `screenshot` / `segment` / `sequence` / `gif` / `webp` / `alpha` / `upscale` / `matting`，各自绑定预设 ID 和 revision。转码对应 `encode`，流程不能嵌套。
   4. 过滤节点 `filter`（媒体类型 + 文件名包含）
   5. 探测节点 `probe`（`long_edge`、`frame_rate`、`list_index`、`reverse_index`）
   6. 逻辑节点 `logic`（`count`、`math`、`compare`、`boolean`）
@@ -153,5 +155,4 @@
 <!-- starcode:section known-issues -->
 ## 5. 已知问题与技术债
 
-- 流程画布目前仅支持 `backup`/`transcode`/`mix`/`check` 四类动作节点，尚不支持将工作区新增的「超分」作为流程动作节点接入。
 - v2.2.6 引入新节点图结构后明确不自动迁移旧版线性流程预设（已在 `v2.2.6.md` 说明）。

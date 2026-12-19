@@ -1,5 +1,5 @@
 export const PRESET_TYPES = [
-  'encode', 'mix', 'check', 'alpha', 'screenshot', 'segment', 'gif', 'webp', 'sequence', 'backup', 'workflow',
+  'encode', 'mix', 'check', 'alpha', 'upscale', 'matting', 'screenshot', 'segment', 'gif', 'webp', 'sequence', 'backup', 'workflow',
 ] as const;
 
 export type PresetType = typeof PRESET_TYPES[number];
@@ -60,6 +60,8 @@ export function emptyPresetStore(): PresetStore {
     mix: [],
     check: [],
     alpha: [],
+    upscale: [],
+    matting: [],
     screenshot: [],
     segment: [],
     gif: [],
@@ -117,4 +119,50 @@ export function loadPresetStore(storage?: PresetStorageReader | null): PresetSto
 
 export function serializePresetStore(presets: PresetStore): string {
   return JSON.stringify({ version: PRESET_STORAGE_VERSION, presets });
+}
+
+// 1.0 的 defaults/custom 是扁平编码参数，audioOnly 在这份格式中表示去掉音轨。
+function legacyEncodePreset(item: Record<string, unknown>) {
+  const { id, name, scale, audioOnly, audioBitrate, unsharp, denoise, ...params } = item;
+  const edge = Number(scale);
+  const bitrate = Number(String(audioBitrate ?? 0).replace(/k$/i, ''));
+  const strength = String(unsharp ?? 0).split(':');
+  const sharp = Number(strength[2] ?? strength[0]);
+  const noise = denoise == null || denoise === 'none' ? 0 : Number(denoise);
+  if (!params.videoCodec || ![edge, bitrate, sharp, noise].every(Number.isFinite)) {
+    throw new Error('旧版转码预设的编码参数无效');
+  }
+  return {
+    name, type: 'encode',
+    params: {
+      ...params, outputKind: 'video', noAudio: audioOnly === true,
+      scaleMode: edge > 0 ? 'longEdge' : 'original', scaleEdge: edge, keepRes: edge <= 0,
+      audioBitrate: bitrate, unsharp: sharp, denoise: noise,
+    },
+  };
+}
+
+export function parsePresetImport(text: string, type: PresetType): Preset[] {
+  let data;
+  try {
+    data = JSON.parse(text.replace(/^\uFEFF/, ''));
+  } catch {
+    throw new Error('JSON 语法错误，请检查文件内容');
+  }
+  const legacy = data?.version === '1.0' && Array.isArray(data.defaults) && Array.isArray(data.custom);
+  if ((legacy && type !== 'encode') || (data?.type && data.type !== type)) {
+    throw new Error('预设类型不匹配，请切换到对应的功能页导入');
+  }
+  const list = legacy ? [...data.defaults, ...data.custom] : Array.isArray(data) ? data : data?.presets;
+  if (!Array.isArray(list)) throw new Error('无法识别此预设文件格式');
+  if (!list.length) throw new Error('文件中没有预设');
+  return list.map((item, index) => {
+    const entry = legacy && item ? legacyEncodePreset(item) : item;
+    if (entry?.type && entry.type !== type) throw new Error(`第 ${index + 1} 条预设类型不匹配`);
+    if (!entry?.params || typeof entry.params !== 'object' || Array.isArray(entry.params)) {
+      throw new Error(`第 ${index + 1} 条预设参数无效`);
+    }
+    const name = String(entry.name ?? '').trim() || '导入预设';
+    return { id: createPresetId(), name, type, params: entry.params, revision: 1 };
+  });
 }

@@ -48,23 +48,23 @@ ShadowEncoder 是一个 Windows 桌面应用，把日常做视频时那些零散
   </tr>
 </table>
 
+## Windows 本地模型管理
+
+点击左上角应用图标，打开「应用设置 → 模型管理」。Real-ESRGAN、文字检测和抠图共用 ONNX Runtime。已有的抠图运行时和权重可以继续使用。缺少基础环境时点击「安装环境」，下载完成后重启应用。可用时优先使用 DirectML，模型加载或运行失败时可回退 CPU。离线使用前先下载需要的模型。
+
+默认目录为 %LOCALAPPDATA%\com.shadowencoder.app\matting-models。更改目录对所有本地模型生效，原文件保留在原处。「恢复默认」会重新采用 SHADOW_MATTING_MODEL_DIR 或默认目录。模型支持下载、取消、重试、校验和确认删除。删除共享的超分模型会同时影响图片和视频。
+
 ## Windows 图片与视频超分
 
-「超分」页使用本机正在运行的 ComfyUI（端口 8000 或 8188）。Windows 首版使用 NVIDIA CUDA。在 ComfyUI 安装所需模型的节点并重启服务，打开工作页扫描设备后即可下载权重。每个文件固定版本、校验 SHA-256 后写入当前服务的 models 目录，已有完整模型可以离线使用。
+图片可选 **Kandinsky ImageSR 2.0、SeedVR2 3B、HYPIR**，视频可选 **FlashVSR+ Turbo、ReCaVSR**。图片和视频可分别选择模型支持的原生倍率，默认 2×。五款模型使用独立 Python / CUDA 环境，无需 ComfyUI。打开「模型管理」查看硬件是否符合要求，按[安装与校验说明](docs/modules/upscale.md)准备对应环境。硬件不足时会显示原因并停用下载、补全。HYPIR 按非商业用途提供，上游许可仍适用。
 
-| 素材 | 工作流 | 节点 | 首次下载量 |
-| --- | --- | --- | --- |
-| 图片细节修复 | HYPIR gentle 2× | [Comfyui-HYPIR](https://github.com/11dogzi/Comfyui-HYPIR) | 约 6.20 GB，含 SD 2.1 底座 |
-| 图片去噪 | SeedVR2 7B FP8 2× | [SeedVR2 VideoUpscaler](https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler) | 约 8.74 GB |
-| 视频超分 | ReCaVSR INT8 2×，wavelet 保色 | [ComfyUI-ReCaVSR](https://github.com/PedroMarinhoDev/ComfyUI-ReCaVSR) | 约 6.50 GB |
+在「模型管理」下载 [Real-ESRGAN 2×](https://huggingface.co/SceneWorks/real-esrgan-onnx)（约 64 MiB），或从「超分」页安装。图片与视频共用一份模型。无需 Python、ComfyUI 或单独的 CUDA 环境。旧工作流中的 HYPIR、SeedVR2、ReCaVSR 权重无法直接复用，应用不会删除它们。
 
-工作页使用 ComfyUI Desktop 的 Python 环境。任务结束后若服务队列为空，程序会请求释放服务的模型缓存。便携版可用环境变量 `SHADOW_UPSCALE_PYTHON` 指向安装了 aiohttp、requests、Pillow、OpenCV、NumPy、PyAV 的 python.exe。图片和视频各有一个模型下拉菜单，混合队列按素材类型使用对应选择。下载和运行前均检查服务上报的 CUDA 设备、所需节点和预设门槛。HYPIR 要求总显存至少 8 GiB；SeedVR2 和 ReCaVSR 要求总显存至少 15 GiB、CUDA 计算能力至少 8.0；ReCaVSR 另要求系统内存至少 30 GiB。实际可处理的尺寸还受运行时空闲内存影响。模型使用权限见各自上游，包括 [HYPIR 许可](https://github.com/XPixelGroup/HYPIR/blob/main/LICENSE)。
-
-开启自动文字保护前请先下载约 2.4 MB 的中英文文字检测模型。也可框选固定区域。掩膜内使用原画面常规放大后的像素。输出位置和文件名模板与其他功能共用，默认保存在原文件旁。图片另存 PNG，视频另存 MKV，逐帧使用原视频时间戳并映射音轨和字幕轨。重名时追加序号，保留原始素材。
+图片输出保留透明度的 PNG。视频以 H.264 封装到 MKV，保留原时间戳并复制兼容的音轨、字幕。Real-ESRGAN 逐帧处理，两个视频专用模型使用前后帧。可手绘文字保护区，自动保护需要额外下载 PP-OCRv3（约 2.3 MiB）。输出目录和命名模板与其他功能共用，重名时追加序号。
 
 ## Windows 图片与视频抠图
 
-「抠图」页使用本地 ONNX Runtime，可选 DirectML 或 CPU。将配套的 x64 `onnxruntime.dll` 和 `DirectML.dll` 放在 `%LOCALAPPDATA%\com.shadowencoder.app\matting-runtime`，也可用 `SHADOW_MATTING_ORT_DLL` 指定运行时 DLL 的绝对路径。权重默认在应用本地数据目录的 `matting-models`，可用 `SHADOW_MATTING_MODEL_DIR` 指向其他绝对目录。
+在「模型管理」或「抠图」页下载权重。兼容 %LOCALAPPDATA%\com.shadowencoder.app\matting-runtime 中的 x64 运行时，以及 SHADOW_MATTING_ORT_DLL 指向的运行时。
 
 人像可使用 RVM MobileNetV3。图片导出透明 PNG，可另存灰度蒙版。视频可选透明、分离或拼接，需无损保留透明度时可选 MKV · FFV1 Alpha。普通 H.264 不含透明通道。详见[超分与抠图实机回归](docs/modules/upscale.md#gpu-回归)。
 

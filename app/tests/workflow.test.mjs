@@ -246,3 +246,25 @@ test('流程页面使用 XYFlow、类型端口、节点内参数和原子日志�
   assert.match(bridge, /invoke<TranscodeBatchResult>\('transcode'/);
   assert.match(backend, /struct TranscodeBatchResult[\s\S]*write_workflow_log_blocking/);
 });
+
+test('12 类动作都能绑定带版本的预设，重载后沿媒体端口执行', async () => {
+  const { WORKFLOW_ACTIONS } = await import('../src/lib/workflowActions.ts');
+  const { PRESET_TYPES } = await import('../src/lib/presetStorage.ts');
+  assert.deepEqual([...WORKFLOW_ACTIONS].sort(), PRESET_TYPES.filter(x => x !== 'workflow').map(x => x === 'encode' ? 'transcode' : x).sort());
+  for (const kind of WORKFLOW_ACTIONS) {
+    const action = createWorkflowGraphAction(kind, 'saved', 7);
+    const output = createWorkflowGraphOutput();
+    let graph = { ...createWorkflowGraph(), nodes: [action, output] };
+    graph = connectWorkflowGraph(graph, WORKFLOW_GRAPH_START_ID, 'media', action.id, 'media');
+    graph = connectWorkflowGraph(graph, action.id, 'media', output.id, 'media');
+    const loaded = normalizeWorkflowDefinition(JSON.parse(JSON.stringify({ graph }))).graph;
+    assert.deepEqual(workflowGraphIssues(loaded), []);
+    const result = await executeWorkflowGraphDAG(loaded, ['a.mov'], hooks({
+      runAction: async (node, items) => {
+        assert.deepEqual([node.kind, node.presetId, node.presetRevision], [kind, 'saved', 7]);
+        return actionResult(items);
+      },
+    }));
+    assert.deepEqual(result.executed, [action.id, output.id]);
+  }
+});

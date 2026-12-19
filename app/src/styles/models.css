@@ -1,0 +1,44 @@
+.se-models {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 16px 16px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  color: var(--text-dim);
+}
+.se-models header, .model-env > div, .model-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.se-models header, .model-actions { justify-content: flex-end; }
+.se-models header > span:first-child { margin-right: auto; }
+.se-models .ready { color: var(--success); }
+.se-models .warn { color: var(--warning); }
+.model-env { margin: 8px 0 12px; }
+.model-env > div { min-height: 40px; gap: 12px; }
+.model-env strong { width: 84px; }
+.model-path { flex: 1; font: 12px var(--font-mono); white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.se-models strong { color: var(--text); font-weight: 600; }
+.se-models [role=status] { padding-top: 12px; overflow-wrap: anywhere; }
+.se-models .model-list { margin-top: 12px; }
+.se-models table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; }
+.se-models th, .se-models td { padding: 9px 12px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.se-models th { background: var(--surface-3); font-weight: 500; }
+.se-models tbody tr { transition: background-color var(--transition); }
+.se-models tbody tr:is(:hover, :focus-within) { background: var(--surface-2); }
+.se-models th:first-child { width: 23%; }
+.se-models th:nth-child(3) { width: 106px; }
+.se-models th:nth-child(4) { width: 128px; }
+.se-models :is(th,td):last-child { text-align: right; width: 204px; }
+.se-models small { display: block; font-size: 12px; margin-top: 3px; color: var(--text-muted); }
+.model-actions { min-height: var(--ctrl-h); transition: opacity var(--transition); animation: se-fade-in var(--transition); }
+.model-actions > .se-btn-danger { color: var(--error); }
+.model-actions > button:has(+ button), .model-actions > button + button { flex: 1; padding: 0; }
+@media (hover: hover) and (pointer: fine) {
+  .se-models tr:not(:hover, :focus-within) .model-actions[data-persistent=false]:not(:has([aria-expanded=true])) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}

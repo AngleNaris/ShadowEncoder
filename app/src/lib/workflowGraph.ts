@@ -1,3 +1,4 @@
+import { WORKFLOW_ACTIONS } from './workflowActions.ts';
 import type { WorkflowActionKind, WorkflowActionNode, WorkflowDefinition } from './workflow';
 import type { ScriptPlan } from './workflowScript';
 import { mergeOutputOverride, type WorkflowOutputOverride } from './workflowOutput.ts';
@@ -142,7 +143,7 @@ export const WORKFLOW_GRAPH_START_PORT = 'media';
 export const DEFAULT_WORKFLOW_GRAPH_START_POSITION: WorkflowGraphPosition = { x: 0, y: 68 };
 
 let sequence = 0;
-function graphId(prefix: string): string {
+export function graphId(prefix: string): string {
   sequence += 1;
   return globalThis.crypto?.randomUUID?.() ?? `${prefix}-${Date.now()}-${sequence}`;
 }
@@ -152,7 +153,7 @@ function finite(value: unknown, fallback: number, min = -10000, max = 10000): nu
   return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
 }
 function isActionKind(value: unknown): value is WorkflowActionKind {
-  return value === 'backup' || value === 'transcode' || value === 'mix' || value === 'check';
+  return WORKFLOW_ACTIONS.includes(value as WorkflowActionKind);
 }
 function isFilterKind(value: unknown): value is WorkflowGraphFilterMediaKind {
   return value === 'video' || value === 'audio' || value === 'all';
@@ -362,9 +363,9 @@ export function workflowGraphIssues(graph: WorkflowGraph): string[] {
         seen.add(id);
         const next = nodeById.get(id);
         if (!next) return;
-        if (next.type === 'action' && (next.kind === 'transcode' || (node.type === 'outputOverride' && next.kind === 'mix'))) return;
+        if (next.type === 'action' && (next.kind === 'transcode' || (node.type === 'outputOverride' && !['backup', 'check'].includes(next.kind)))) return;
         if ((node.type === 'script' ? ['output', 'action', 'probe', 'script'] : ['output', 'action']).includes(next.type)) {
-          issues.push(node.type === 'script' ? '自定义预处理必须先连接编码节点，再输出或执行其他处理' : '输出设置覆盖请放在编码或混音节点之前');
+          issues.push(node.type === 'script' ? '自定义预处理必须先连接编码节点，再输出或执行其他处理' : '输出设置覆盖请放在产生媒体文件的动作之前');
           return;
         }
         graph.edges.filter(edge => edge.source === id && edge.targetPort === 'media').forEach(edge => checkNext(edge.target));

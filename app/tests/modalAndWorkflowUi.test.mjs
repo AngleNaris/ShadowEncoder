@@ -154,7 +154,7 @@ test('流程画布保留可移动输入节点、收缩参数和易命中的方�
   assert.match(editor, /onConnectStart=\{startConnection\}[\s\S]*onConnectEnd=\{\(\) => setActiveConnection\(null\)\}[\s\S]*isValidConnection=\{isValidConnection\}/);
   assert.match(editor, /connectWorkflowGraph\(graph, connection\.source, sourcePort, connection\.target, targetPort\) !== graph/);
   assert.match(editor, /is-connectable-target[\s\S]*is-incompatible-target/);
-  assert.match(editor, /groupLabel: index === 0 \? '执行'[\s\S]*groupLabel: '检测'[\s\S]*groupLabel: '逻辑'/);
+  assert.match(editor, /WORKFLOW_ACTION_LABELS\[kind\][\s\S]*groupLabel: index === 0[\s\S]*groupLabel: '检测'[\s\S]*groupLabel: '逻辑'/);
   assert.match(editor, /issue && <div className="se-workflow-validation" role="status">\{issue\}<\/div>/);
   assert.match(dit, /setWorkflowEditorKey\(\(current\) => current \+ 1\)/);
   assert.match(dit, /<WorkflowEditor key=\{workflowEditorKey\} value=\{workflow\} onChange=\{setWorkflow\} disabled=\{task\.running\} issue=\{workflowCanvasIssue\} \/>/);

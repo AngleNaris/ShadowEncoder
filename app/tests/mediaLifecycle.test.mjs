@@ -106,7 +106,8 @@ test('生产转码路径保留扩展名推断，窗口销毁与两处转码入�
   const transcode = rust.slice(rust.indexOf('fn transcode_blocking('), rust.indexOf('fn mix_blocking('));
   assert.match(transcode, /MediaOutput::claim/);
   assert.doesNotMatch(transcode, /output_args\.push\(ext\.to_string\(\)\)/);
-  assert.match(rust, /WindowEvent::Destroyed[\s\S]{0,100}cancel_ffmpeg\(window\.clone\(\)\)/);
+  assert.match(rust, /WindowEvent::Destroyed[\s\S]{0,100}cancel_window_tasks\(window\.clone\(\)\)/);
+  assert.match(rust, /async fn cancel_ffmpeg[\s\S]{0,260}run_blocking\(move \|\| cancel_window_tasks\(window\)\)/);
   const tabs = readFileSync(new URL('../src/components/tabs.tsx', import.meta.url), 'utf8');
   assert.equal(tabs.match(/requireTranscodeOutput\(result\)/g)?.length, 2);
 });

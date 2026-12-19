@@ -68,7 +68,8 @@ export type ContextMenuItem = {
   separatorBefore?: boolean;
 };
 
-export function ContextMenu({ open, x, y, anchorTop, items, onClose }: {
+export function ContextMenu({ open, x, y, anchorTop, items, onClose, searchLabel }: {
+  searchLabel?: string;
   open: boolean;
   x: number;
   y: number;
@@ -78,6 +79,11 @@ export function ContextMenu({ open, x, y, anchorTop, items, onClose }: {
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const lastItemsRef = useRef(items);
+  const [query, setQuery] = useState('');
+  const list = open ? items : lastItemsRef.current;
+  const filtered = searchLabel && query.trim()
+    ? list.filter(item => item.label.toLowerCase().includes(query.trim().toLowerCase()))
+    : list;
   const [mounted, setMounted] = useState(open);
   const [position, setPosition] = useState({ x, y, originX: 0, originY: 0 });
   if (open) lastItemsRef.current = items;
@@ -90,7 +96,7 @@ export function ContextMenu({ open, x, y, anchorTop, items, onClose }: {
     if (!open || !mounted) return;
     const menu = menuRef.current;
     if (!menu) return;
-    const bounds = menu.getBoundingClientRect();
+    const bounds = { width: menu.offsetWidth, height: menu.offsetHeight };
     const nextX = Math.max(8, Math.min(x, window.innerWidth - bounds.width - 8));
     const overflowsBottom = y + bounds.height > window.innerHeight - 8;
     const flippedY = anchorTop != null && overflowsBottom
@@ -103,7 +109,9 @@ export function ContextMenu({ open, x, y, anchorTop, items, onClose }: {
       originX: Math.max(0, Math.min(bounds.width, x - nextX)),
       originY: flippedY != null ? bounds.height : Math.max(0, Math.min(bounds.height, y - nextY)),
     });
-    menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    menu.scrollTop = 0;
+    setQuery('');
+    menu.querySelector<HTMLElement>('input, button:not(:disabled)')?.focus();
   }, [anchorTop, mounted, open, x, y]);
 
   useEffect(() => {
@@ -143,7 +151,16 @@ export function ContextMenu({ open, x, y, anchorTop, items, onClose }: {
         if (!open && event.target === event.currentTarget) setMounted(false);
       }}
     >
-      {(open ? items : lastItemsRef.current).map((item, index) => (
+      {searchLabel && <input type="text" className="se-menu-search" value={query}
+        aria-label={searchLabel} placeholder={searchLabel} onChange={event => setQuery(event.target.value)}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing) return;
+          const first = menuRef.current?.querySelector<HTMLButtonElement>('button:enabled');
+          if (event.key === 'Enter') first?.click();
+          if (event.key === 'ArrowDown') { event.preventDefault(); first?.focus(); }
+        }} />}
+      {searchLabel && filtered.length === 0 && <div className="se-context-menu-group-label">无匹配节点</div>}
+      {filtered.map((item, index) => (
         <React.Fragment key={`${item.label}-${index}`}>
           {item.groupLabel && <div className="se-context-menu-group-label" role="presentation">{item.groupLabel}</div>}
           <button
@@ -232,13 +249,14 @@ export function AnimatedSwitch({
   const [view, setView] = useState({ key: transitionKey, content: children, phase: 'in' as 'in' | 'out' });
 
   useEffect(() => {
+    // 退出中切回原项时也以最后一次选择为准。
+    nextRef.current = { key: transitionKey, content: children };
     if (transitionKey === view.key) {
       if (view.phase !== 'out' && view.content !== children) {
         setView((current) => ({ ...current, content: children }));
       }
       return;
     }
-    nextRef.current = { key: transitionKey, content: children };
     if (view.phase !== 'out') setView((current) => ({ ...current, phase: 'out' }));
   }, [children, transitionKey, view.content, view.key, view.phase]);
 
@@ -250,7 +268,7 @@ export function AnimatedSwitch({
         setView({ key: nextRef.current.key, content: nextRef.current.content, phase: 'in' });
       }}
     >
-      {view.content}
+      {view.key === transitionKey && view.phase === 'in' ? children : view.content}
     </div>
   );
 }
@@ -911,10 +929,10 @@ function ComboBoxOptionContent({
 }
 
 export function ComboBox({
-  value, options, onChange, minContents, menuTagAreaWidth, disabled, placeholder,
+  value, options, onChange, minContents, menuTagAreaWidth, disabled, placeholder, ariaLabel,
 }: {
   value: any; options: readonly ComboBoxOption[]; onChange: (v: any) => void;
-  minContents?: number; menuTagAreaWidth?: number; disabled?: boolean;
+  minContents?: number; menuTagAreaWidth?: number; disabled?: boolean; ariaLabel?: string;
   /** 空值时显示的占位文案（弱化颜色），默认「请选择」 */
   placeholder?: string;
 }) {
@@ -935,7 +953,7 @@ export function ComboBox({
         value={valStr}
         displayEmpty
         onChange={(e) => handle(e.target.value as string)}
-        inputProps={{ 'aria-label': 'select' }}
+        inputProps={{ 'aria-label': ariaLabel ?? 'select' }}
         renderValue={(sel) => {
           const s = String(sel ?? '');
           if (s === '') return <span className="se-combo-placeholder">{placeholder ?? '请选择'}</span>;

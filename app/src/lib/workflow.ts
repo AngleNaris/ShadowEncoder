@@ -1,6 +1,7 @@
 import { createWorkflowGraph, normalizeWorkflowGraph, type WorkflowGraph } from './workflowGraph.ts';
 
-export type WorkflowActionKind = 'backup' | 'transcode' | 'mix' | 'check';
+import type { WorkflowActionKind } from './workflowActions.ts';
+export { WORKFLOW_ACTIONS, WORKFLOW_ACTION_LABELS, type WorkflowActionKind } from './workflowActions.ts';
 export type WorkflowTriggerKind = 'manual' | 'removable';
 export type WorkflowVolumeKind = 'removable' | 'any';
 export type WorkflowConditionKind =
@@ -33,13 +34,6 @@ export type WorkflowCondition = {
 export type WorkflowDefinition = {
   trigger: WorkflowTrigger;
   graph: WorkflowGraph;
-};
-
-export const WORKFLOW_ACTION_LABELS: Record<WorkflowActionKind, string> = {
-  backup: 'DIT · 备份',
-  transcode: '批量 · 转码',
-  mix: '批量 · 混音',
-  check: '批量 · 检测',
 };
 
 export const WORKFLOW_CONDITION_LABELS: Record<WorkflowConditionKind, string> = {

@@ -1,19 +1,23 @@
+use super::{media::Process, Job};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Rvm,
     Ben,
     BenUpstream,
     BiRef,
+    Upscale,
+    Text,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Model {
+pub(crate) struct Model {
     pub id: &'static str,
     pub name: &'static str,
     pub usage: &'static [&'static str],
@@ -26,7 +30,7 @@ pub(super) struct Model {
     pub kind: Kind,
 }
 
-pub(super) const RVM_MOBILE: Model = Model {
+pub(crate) const RVM_MOBILE: Model = Model {
     id: "rvm_mobilenetv3",
     name: "RVM MobileNetV3",
     usage: &["portrait", "video", "lightweight"],
@@ -38,7 +42,7 @@ pub(super) const RVM_MOBILE: Model = Model {
     url: "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx",
     kind: Kind::Rvm,
 };
-pub(super) const BEN_CPU: Model = Model {
+pub(crate) const BEN_CPU: Model = Model {
     id: "ben2_base_cpu",
     name: "BEN2 Base (upstream CPU fallback)",
     usage: &["cpu_fallback"],
@@ -50,7 +54,7 @@ pub(super) const BEN_CPU: Model = Model {
     url: "https://huggingface.co/PramaLLC/BEN2/resolve/e48a20765fb421d19dcdb0bf3cc61e802ca5ec8f/BEN2_Base.onnx",
     kind: Kind::BenUpstream,
 };
-pub(super) const MODELS: &[Model] = &[
+pub(crate) const MODELS: &[Model] = &[
     Model {
         id: "rvm_resnet50",
         name: "RVM ResNet50",
@@ -102,13 +106,13 @@ pub(crate) struct Entry {
     url: &'static str,
     sha256: Option<String>,
     integrity: &'static str,
-    ready: bool,
+    pub ready: bool,
     local_path: PathBuf,
     #[serde(skip_serializing_if = "Option::is_none")]
     cpu_fallback: Option<Box<Entry>>,
 }
 
-fn seal(path: &Path) -> PathBuf {
+pub(crate) fn seal(path: &Path) -> PathBuf {
     path.with_extension("onnx.sha256")
 }
 fn cached_hash(path: &Path) -> Option<String> {
@@ -148,13 +152,27 @@ impl Model {
         root: &Path,
         check: impl Fn() -> Result<(), String>,
     ) -> Result<PathBuf, String> {
+        self.verify_progress(root, check, |_| {})
+    }
+    pub fn verify_progress(
+        self,
+        root: &Path,
+        check: impl Fn() -> Result<(), String>,
+        mut progress: impl FnMut(u64),
+    ) -> Result<PathBuf, String> {
         let entry = self.entry(root);
         let expected = entry
             .sha256
             .filter(|_| entry.ready)
             .ok_or_else(|| format!("请先下载模型 {}", self.id))?;
         let file = File::open(&entry.local_path).map_err(msg)?;
-        let (bytes, actual) = copy_hash(file, io_sink(), self.bytes, &check, |_| {})?;
+        let mut last = std::time::Instant::now();
+        let (bytes, actual) = copy_hash(file, io_sink(), self.bytes, &check, |n| {
+            if last.elapsed().as_millis() >= 250 {
+                progress(n);
+                last = std::time::Instant::now();
+            }
+        })?;
         if bytes != self.bytes || !actual.eq_ignore_ascii_case(&expected) {
             return Err(format!("{} 完整性校验失败，请移除后重新下载", self.name));
         }
@@ -162,7 +180,7 @@ impl Model {
     }
 }
 
-pub(super) fn get(id: &str) -> Result<Model, String> {
+pub(crate) fn get(id: &str) -> Result<Model, String> {
     MODELS
         .iter()
         .copied()
@@ -207,49 +225,39 @@ fn copy_hash(
     Ok((n, format!("{:x}", hash.finalize())))
 }
 
-pub(super) fn download(
+pub(crate) fn download(
     root: &Path,
     model: Model,
-    check: impl Fn() -> Result<(), String>,
+    job: &Job,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<Entry, String> {
     fs::create_dir_all(root).map_err(msg)?;
     let dest = root.join(model.file);
     if dest.exists() {
-        model.verify(root, &check)?;
+        model.verify(root, || job.check())?;
         progress(model.bytes, model.bytes);
         return Ok(model.entry(root));
     }
-    check()?;
-    let scratch = crate::alpha::Scratch::new(root, "matting-model")?;
+    job.check()?;
+    let scratch = crate::alpha::Scratch::new(root, "ai-download")?;
     let part = scratch.0.join("model.onnx.part");
     let file = OpenOptions::new()
         .create_new(true)
         .write(true)
         .open(&part)
         .map_err(msg)?;
-    let client = ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(10))
-        .timeout_read(std::time::Duration::from_secs(3))
-        .build();
-    let response = client
-        .get(model.url)
-        .call()
-        .map_err(|e| format!("无法下载 {}：{e}", model.name))?;
-    progress(0, model.bytes);
-    let mut last = std::time::Instant::now();
-    let (bytes, hash) = copy_hash(response.into_reader(), &file, model.bytes, &check, |n| {
-        if n == model.bytes || last.elapsed().as_millis() >= 200 {
-            progress(n, model.bytes);
-            last = std::time::Instant::now();
-        }
-    })?;
-    if bytes != model.bytes || model.sha256.is_some_and(|wanted| wanted != hash) {
-        return Err(format!("{} 下载完整性校验失败", model.name));
-    }
+    let hash = fetch(
+        &file,
+        model.name,
+        model.url,
+        model.bytes,
+        model.sha256,
+        job,
+        progress,
+    )?;
     file.sync_all().map_err(msg)?;
     drop(file);
-    check()?;
+    job.check()?;
     if model.sha256.is_none() {
         let tmp_seal = scratch.0.join("sha256");
         fs::write(&tmp_seal, &hash).map_err(msg)?;
@@ -265,9 +273,22 @@ mod tests {
     #[test]
     fn catalog_is_pinned_and_rejects_oversized_bytes() {
         assert_eq!(MODELS.len(), 4);
-        assert!(MODELS.iter().all(|m| m.url.contains(m.revision)));
+        assert!(all().all(|m| m.url.contains(m.revision)));
+        assert!(lookup("../weights").is_err());
         assert!(get("../weights").is_err());
         assert!(copy_hash(&b"ab"[..], io_sink(), 1, || Ok(()), |_| {}).is_err());
+    }
+
+    #[test]
+    #[ignore = "downloads the fixed public OCR model"]
+    fn download_and_verify_ocr() -> Result<(), String> {
+        let dir = crate::alpha::Scratch::new(&std::env::temp_dir(), "test-ocr")?;
+        let mut received = 0;
+        let entry = download(&dir.0, TEXT, &Job::new(), |n, _| received = n)?;
+        assert!(entry.ready);
+        assert_eq!(received, TEXT.bytes);
+        TEXT.verify(&dir.0, || Ok(()))?;
+        Ok(())
     }
 
     #[test]
@@ -297,4 +318,111 @@ mod tests {
         drop(tmp);
         assert!(!root.exists());
     }
+}
+
+pub const SR: Model = Model {
+    id: "real_esrgan_x2",
+    name: "Real-ESRGAN 2×",
+    usage: &["upscale","image","video"],
+    license: "BSD-3-Clause",
+    kind: Kind::Upscale,
+    file: "real_esrgan_x2.onnx",
+    bytes: 67073434,
+    revision: "09f741bac80a246b407da3ee902bf5f3291b602f",
+    url: "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/09f741bac80a246b407da3ee902bf5f3291b602f/real_esrgan_x2.onnx",
+    sha256: Some("7115ba92e8a1bfa63d68558ef006ef3d91273a068d321b1439f8bb1c9179002c"),
+};
+pub const TEXT: Model = Model {
+    id: "text",
+    name: "PP-OCRv3",
+    usage: &["text"],
+    license: "Apache-2.0",
+    kind: Kind::Text,
+    file: "text_detection_cn_ppocrv3_2023may.onnx",
+    bytes: 2423490,
+    revision: "c299e81aedeaf5d4f741fccccea491fb32db005f",
+    url: "https://huggingface.co/opencv/text_detection_ppocr/resolve/c299e81aedeaf5d4f741fccccea491fb32db005f/text_detection_cn_ppocrv3_2023may.onnx",
+    sha256: Some("03f550c6b406fda8bf54bd8327815f6c7e2edd98cea02348c93d879254366587"),
+};
+pub fn all() -> impl Iterator<Item = Model> {
+    [SR, TEXT]
+        .into_iter()
+        .chain(MODELS.iter().copied())
+        .chain([BEN_CPU])
+}
+pub fn lookup(id: &str) -> Result<Model, String> {
+    all()
+        .find(|m| m.id == id)
+        .ok_or_else(|| format!("未知模型：{id}"))
+}
+
+pub fn fetch(
+    file: &File,
+    name: &str,
+    url: &str,
+    size: u64,
+    sha256: Option<&str>,
+    job: &Job,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<String, String> {
+    let curl = PathBuf::from(std::env::var_os("SystemRoot").ok_or("缺少系统目录")?)
+        .join("System32/curl.exe");
+    let mut command = std::process::Command::new(curl);
+    command.creation_flags(0x08000000).args([
+        "-q",
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--connect-timeout",
+        "15",
+        "--speed-time",
+        "30",
+        "--speed-limit",
+        "1",
+    ]);
+    if let Some(proxy) = system_proxy() {
+        command.env("HTTPS_PROXY", proxy);
+    }
+    command.arg(url);
+    let (mut process, _, stream) = Process::spawn(job, &mut command, false, true)?;
+    progress(0, size);
+    let mut last = std::time::Instant::now();
+    let (bytes, hash) = copy_hash(
+        std::io::BufReader::new(stream.unwrap()),
+        file,
+        size,
+        || job.check(),
+        |n| {
+            if n == size || last.elapsed().as_millis() >= 200 {
+                progress(n, size);
+                last = std::time::Instant::now();
+            }
+        },
+    )?;
+    process
+        .finish(job)
+        .map_err(|e| format!("无法下载 {name}：{e}"))?;
+    if bytes != size || sha256.is_some_and(|wanted| wanted != hash) {
+        return Err(format!("{} 下载完整性校验失败", name));
+    }
+    Ok(hash)
+}
+
+fn system_proxy() -> Option<String> {
+    if std::env::var_os("HTTPS_PROXY").is_some() {
+        return None;
+    }
+    let settings = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+        .ok()?;
+    if settings.get_value::<u32, _>("ProxyEnable").ok()? != 1 {
+        return None;
+    }
+    let servers: String = settings.get_value("ProxyServer").ok()?;
+    if !servers.contains('=') {
+        return Some(servers);
+    }
+    servers
+        .split(';')
+        .find_map(|p| p.trim().strip_prefix("https=").map(str::to_string))
 }

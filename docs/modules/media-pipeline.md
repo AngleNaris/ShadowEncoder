@@ -108,6 +108,7 @@ interface OutputOptions {
 ### 2.3 进度与日志事件契约
 
 - `Progress`：`{ percent, file_percent, file_index, file_count, fps, detail, time_seconds, source_path? }`
+- 转码启动时依次显示素材整理、媒体信息读取、输出准备和编码进度。读取单个文件时长超过 30 秒会停止该次探测、记录失败并继续下一项，取消任务会停止探测和后续处理。FFmpeg 已报告帧数但尚无有效时间戳时只更新帧数提示，不推算百分比。
 - `TaskLogEvent`：`{ kind: 'line' | 'file_start' | 'file_end' | 'summary', queueIndex?, queueTotal?, filename?, sourcePath?, stage?, tone?: 'normal'|'pass'|'warn'|'fail'|'muted', message }`
 
 ---

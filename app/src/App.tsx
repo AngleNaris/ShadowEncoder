@@ -4,6 +4,8 @@ import { createPortal } from "react-dom";
 import { EncodeTab, MixTab, CheckTab, AlphaTab, ScreenshotTab, ExportTab, TaskRunnerProvider, useTaskRunner } from "./components/tabs";
 import { DitBackupTab, DitWorkflowTab } from "./components/DitTabs";
 import { UpscaleTab } from "./components/UpscaleTab";
+import { SegmentedSwitch } from "./components/AlphaControls";
+import { ModelManager } from "./components/ModelManager";
 import { MattingTab } from "./components/MattingTab";
 import { MediaPickerDialog } from "./components/MediaPickerDialog";
 import * as ui from "./components/ui";
@@ -18,7 +20,7 @@ import { ColumnLayoutProvider, useColumnLayout } from "./lib/columnLayoutContext
 import { PresetStoreProvider } from "./components/presetSystem";
 import {
   IconAlpha, IconCheckShield, IconClip, IconClose, IconCopy, IconEncode,
-  IconExport, IconFolder, IconGif, IconList, IconMatting, IconMix, IconSettings, IconShot, IconUpdate, IconUpscale, IconWebp,
+  IconExport, IconFolder, IconGif, IconList, IconMatting, IconMix, IconShot, IconUpdate, IconUpscale, IconWebp,
 } from "./components/icons";
 import { AppThemeProvider, useAppTheme } from "./lib/AppThemeProvider";
 import { normalizeThemeAccent } from "./lib/themeAccent";
@@ -40,11 +42,11 @@ type TabDef = {
   label: string;
   desc: string;
   icon: React.ReactNode;
-  Comp: React.ComponentType;
+  Comp: React.ComponentType<{ onManageModels: () => void }>;
   acceptsFile?: (path: string) => boolean;
 };
 
-// 无分类扁平导航顺序（严格按视频创作者使用逻辑排布，13 项在 1360×820 一屏免滚展示）
+// 工作页按创作流程排列，模型管理归入应用设置。
 const TABS: TabDef[] = [
   { key: "encode", label: "转码", desc: "按预设参数批量转码，自动避开同名文件", icon: <IconEncode size={20} />, Comp: EncodeTab, acceptsFile: isAudioVisualPath },
   { key: "clip", label: "截取", desc: "按时间范围导出 MOV / MP4 片段", icon: <IconClip size={20} />, Comp: () => <ExportTab format="clip" />, acceptsFile: isVideoPath },
@@ -52,7 +54,7 @@ const TABS: TabDef[] = [
   { key: "sequence", label: "序列帧", desc: "按时间范围导出 JPEG、PNG 等图片序列", icon: <IconCopy size={20} />, Comp: () => <ExportTab format="sequence" />, acceptsFile: isVideoPath },
   { key: "gif", label: "GIF", desc: "将片段导出为 GIF 动图", icon: <IconGif size={20} />, Comp: () => <ExportTab format="gif" />, acceptsFile: isVideoPath },
   { key: "webp", label: "WebP", desc: "将片段导出为 WebP 动图", icon: <IconWebp size={20} />, Comp: () => <ExportTab format="webp" />, acceptsFile: isVideoPath },
-  { key: "upscale", label: "超分", desc: "Windows 图片与视频 2× 超分辨率增强，保留原件", icon: <IconUpscale size={20} />, Comp: UpscaleTab, acceptsFile: isVisualMediaPath },
+  { key: "upscale", label: "超分", desc: "图片与视频按模型支持的倍率增强，保留原件", icon: <IconUpscale size={20} />, Comp: UpscaleTab, acceptsFile: isVisualMediaPath },
   { key: "matting", label: "抠图", desc: "本地 DirectML 人像与通用主体去背景，支持透明与拆解输出", icon: <IconMatting size={20} />, Comp: MattingTab, acceptsFile: isMattingSupportedPath },
   { key: "alpha", label: "透明通道", desc: "双向合成透明视频与拆解 RGB / Alpha（独立双视频或四方向拼接）", icon: <IconAlpha size={20} />, Comp: AlphaTab, acceptsFile: isVideoPath },
   { key: "mix", label: "混音", desc: "EBU R128 响度标准化与动态压缩", icon: <IconMix size={20} />, Comp: MixTab, acceptsFile: isAudioVisualPath },
@@ -61,11 +63,14 @@ const TABS: TabDef[] = [
   { key: "dit-workflow", label: "流程", desc: "串行编排备份、转码、混音与检测", icon: <IconList size={20} />, Comp: DitWorkflowTab },
 ];
 
+import { useDesktopActions } from './lib/desktopActions';
+import { PRESET_TYPES } from './lib/presetStorage';
+
 const AGENT_TASK_TAB: Record<AgentTaskSnapshot['function'], string> = {
   encode: 'encode',
   mix: 'mix',
   check: 'check',
-  alpha: 'alpha',
+  alpha: 'alpha', upscale: 'upscale', matting: 'matting',
   screenshot: 'shot', gif: 'gif', webp: 'webp', segment: 'clip', sequence: 'sequence',
   backup: 'dit-backup',
   workflow: 'dit-workflow',
@@ -75,7 +80,7 @@ const AGENT_TASK_LABEL: Record<AgentTaskSnapshot['function'], string> = {
   encode: '转码',
   mix: '混音',
   check: '检测',
-  alpha: '透明通道',
+  alpha: '透明通道', upscale: '超分', matting: '抠图',
   screenshot: '截图', gif: 'GIF', webp: 'WebP', segment: '截取', sequence: '序列帧',
   backup: '备份',
   workflow: '流程',
@@ -240,15 +245,19 @@ function UpdateDialog({ onClose, version }: { onClose: () => void; version: stri
   );
 }
 
+type SettingsPage = "appearance" | "models";
+
 function AppSettingsDialog({
+  initialPage,
   preference,
   highContrast,
   accentColor,
   onPreferenceChange,
   onHighContrastChange,
   onAccentColorChange,
-  onClose,
+  onClose: close,
 }: {
+  initialPage: SettingsPage;
   preference: ThemePreference;
   highContrast: boolean;
   accentColor: string;
@@ -258,22 +267,41 @@ function AppSettingsDialog({
   onClose: () => void;
 }) {
   useModalLayerRegistration();
+  const [page, setPage] = useState(initialPage);
+  const [modelBusy, setModelBusy] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const onClose = useCallback(() => {
+    if (!modelBusy) setClosing(true);
+  }, [modelBusy]);
   const [accentDraft, setAccentDraft] = useState(accentColor.toUpperCase());
-  const previousFocusRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previous = document.activeElement;
+    dialogRef.current?.focus();
+    return () => { if (previous instanceof HTMLElement) previous.focus(); };
+  }, []);
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      const dialog = dialogRef.current;
+      if (!dialog || closing || event.defaultPrevented) return;
+      if (event.key === "Tab") {
+        const scope = document.querySelector('.se-context-menu:not(.is-closing)') ?? dialog;
+        const controls = scope.querySelectorAll<HTMLElement>('button:enabled, input:enabled');
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        if (first && (!scope.contains(document.activeElement) || document.activeElement === (event.shiftKey ? first : last))) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }
+      }
+      if (event.key === "Escape" && !dialog.querySelector('[aria-haspopup="menu"][aria-expanded="true"]')) {
         event.preventDefault();
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      previousFocusRef.current?.focus();
-    };
-  }, [onClose]);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [closing, onClose]);
   useEffect(() => setAccentDraft(accentColor.toUpperCase()), [accentColor]);
   const options: { value: ThemePreference; label: string }[] = [
     { value: 'system', label: '跟随系统' },
@@ -288,9 +316,15 @@ function AppSettingsDialog({
   };
 
   return createPortal(
-    <div className="se-dialog-backdrop" onClick={onClose}>
+    <div className={`se-dialog-backdrop${closing ? " is-closing" : ""}`} onClick={onClose}>
       <div
-        className="se-dialog se-settings-dialog"
+        ref={dialogRef}
+        tabIndex={-1}
+        className={`se-dialog se-settings-dialog${closing ? " is-closing" : ""}`}
+        data-page={page}
+        onAnimationEnd={event => {
+          if (event.target === event.currentTarget && closing && event.animationName === "se-dialog-out") close();
+        }}
         role="dialog"
         aria-modal="true"
         aria-label="应用设置"
@@ -298,92 +332,105 @@ function AppSettingsDialog({
       >
         <div className="se-dialog-head">
           <span className="se-dialog-title">应用设置</span>
-          <button type="button" className="se-dialog-close" onClick={onClose} title="关闭" aria-label="关闭">
+          <button type="button" className="se-dialog-close" disabled={modelBusy} onClick={onClose} title="关闭" aria-label="关闭">
             <IconClose size={14} />
           </button>
         </div>
-        <div className="se-dialog-body">
-          <section className="se-settings-section">
-            <div className="se-settings-section-head">
-              <strong>外观模式</strong>
-            </div>
-            <div className="se-settings-theme-options" role="radiogroup" aria-label="应用主题">
-              {options.map((option) => (
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={preference === option.value}
-                  key={option.value}
-                  className={preference === option.value ? 'is-active' : undefined}
-                  onClick={() => onPreferenceChange(option.value)}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-          </section>
-
-          <section className="se-settings-section">
-            <div className="se-settings-section-head">
-              <strong>主题色</strong>
-            </div>
-            <div className="se-settings-accent-row">
-              <div className="se-settings-swatches" aria-label="预设主题色">
-                {THEME_ACCENT_OPTIONS.map((option) => (
+        <div className="se-settings-pages">
+          <SegmentedSwitch<SettingsPage>
+            ariaLabel="设置分类"
+            value={page}
+            options={[{ value: "appearance", label: "外观" }, { value: "models", label: "模型管理" }]}
+            disabled={modelBusy}
+            onChange={setPage}
+          />
+        </div>
+        <ui.AnimatedSwitch transitionKey={page}>
+          {page === "models" ? <ModelManager onBusyChange={setModelBusy} /> : (
+          <div className="se-dialog-body">
+            <section className="se-settings-section">
+              <div className="se-settings-section-head">
+                <strong>外观模式</strong>
+              </div>
+              <div className="se-settings-theme-options" role="radiogroup" aria-label="应用主题">
+                {options.map((option) => (
                   <button
                     type="button"
+                    role="radio"
+                    aria-checked={preference === option.value}
                     key={option.value}
-                    className={`se-settings-swatch${accentColor === option.value ? ' is-active' : ''}`}
-                    style={{ '--swatch-color': option.value } as React.CSSProperties}
-                    onClick={() => commitAccent(option.value)}
-                    title={option.label}
-                    aria-label={option.label}
-                    aria-pressed={accentColor === option.value}
-                  />
+                    className={preference === option.value ? 'is-active' : undefined}
+                    onClick={() => onPreferenceChange(option.value)}
+                  >
+                    {option.label}
+                  </button>
                 ))}
-                <label className="se-settings-color-picker" title="选择自定义颜色">
-                  <input
-                    type="color"
-                    value={accentColor}
-                    onChange={(event) => commitAccent(event.target.value)}
-                    aria-label="选择自定义主题色"
-                  />
-                  <span style={{ '--swatch-color': accentColor } as React.CSSProperties} />
-                </label>
               </div>
-              <input
-                className="se-settings-hex-input"
-                value={accentDraft}
-                maxLength={7}
-                spellCheck={false}
-                aria-label="主题色十六进制值"
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setAccentDraft(value.toUpperCase());
-                  const normalized = normalizeThemeAccent(value);
-                  if (normalized) onAccentColorChange(normalized);
-                }}
-                onBlur={() => setAccentDraft(accentColor.toUpperCase())}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') event.currentTarget.blur();
-                }}
-              />
-            </div>
-          </section>
+            </section>
 
-          <section className="se-settings-section se-settings-display-section">
-            <div className="se-settings-section-head">
-              <strong>辅助显示</strong>
-            </div>
-            <div className="se-settings-contrast-option">
-              <ui.Checkbox checked={highContrast} onChange={onHighContrastChange}>
-                高对比度
-              </ui.Checkbox>
-            </div>
-          </section>
-        </div>
+            <section className="se-settings-section">
+              <div className="se-settings-section-head">
+                <strong>主题色</strong>
+              </div>
+              <div className="se-settings-accent-row">
+                <div className="se-settings-swatches" aria-label="预设主题色">
+                  {THEME_ACCENT_OPTIONS.map((option) => (
+                    <button
+                      type="button"
+                      key={option.value}
+                      className={`se-settings-swatch${accentColor === option.value ? ' is-active' : ''}`}
+                      style={{ '--swatch-color': option.value } as React.CSSProperties}
+                      onClick={() => commitAccent(option.value)}
+                      title={option.label}
+                      aria-label={option.label}
+                      aria-pressed={accentColor === option.value}
+                    />
+                  ))}
+                  <label className="se-settings-color-picker" title="选择自定义颜色">
+                    <input
+                      type="color"
+                      value={accentColor}
+                      onChange={(event) => commitAccent(event.target.value)}
+                      aria-label="选择自定义主题色"
+                    />
+                    <span style={{ '--swatch-color': accentColor } as React.CSSProperties} />
+                  </label>
+                </div>
+                <input
+                  className="se-settings-hex-input"
+                  value={accentDraft}
+                  maxLength={7}
+                  spellCheck={false}
+                  aria-label="主题色十六进制值"
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setAccentDraft(value.toUpperCase());
+                    const normalized = normalizeThemeAccent(value);
+                    if (normalized) onAccentColorChange(normalized);
+                  }}
+                  onBlur={() => setAccentDraft(accentColor.toUpperCase())}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') event.currentTarget.blur();
+                  }}
+                />
+              </div>
+            </section>
+
+            <section className="se-settings-section se-settings-display-section">
+              <div className="se-settings-section-head">
+                <strong>辅助显示</strong>
+              </div>
+              <div className="se-settings-contrast-option">
+                <ui.Checkbox checked={highContrast} onChange={onHighContrastChange}>
+                  高对比度
+                </ui.Checkbox>
+              </div>
+            </section>
+          </div>
+          )}
+        </ui.AnimatedSwitch>
         <div className="se-dialog-foot">
-          <ui.Button icon={<IconClose size={14} />} onClick={onClose}>关闭</ui.Button>
+          <ui.Button icon={<IconClose size={14} />} disabled={modelBusy} onClick={onClose}>关闭</ui.Button>
         </div>
       </div>
     </div>,
@@ -444,11 +491,12 @@ function AppShell() {
   const [tab, setTab] = useState(0);
   const renderedTab = useDeferredValue(tab);
   const [visitedTabs, setVisitedTabs] = useState(() => new Set([0]));
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(null);
   const [updateOpen, setUpdateOpen] = useState(false);
   const [appVersion, setAppVersion] = useState(FALLBACK_APP_VERSION);
-  const openSettings = useCallback(() => setSettingsOpen(true), []);
-  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const openSettings = useCallback(() => setSettingsPage("appearance"), []);
+  const openModels = useCallback(() => setSettingsPage("models"), []);
+  const closeSettings = useCallback(() => setSettingsPage(null), []);
   const {
     preference: themePreference,
     highContrast,
@@ -509,7 +557,13 @@ function AppShell() {
     setTab((currentTab) => currentTab === targetTab ? currentTab : targetTab);
   }, []);
 
+  useDesktopActions(
+    PRESET_TYPES.find(type => AGENT_TASK_TAB[type] === TABS[renderedTab].key)!,
+    type => switchTab(TABS.findIndex(tab => tab.key === AGENT_TASK_TAB[type])),
+  );
+
   useEffect(() => {
+    railNavRef.current?.children[renderedTab]?.scrollIntoView({ block: "nearest" });
     setVisitedTabs((current) => {
       if (current.has(renderedTab)) return current;
       return new Set(current).add(renderedTab);
@@ -749,6 +803,7 @@ function AppShell() {
           type="button"
           className="se-rail-brand"
           onClick={openSettings}
+          disabled={task.running}
           title="应用设置"
           aria-label="打开应用设置"
         >
@@ -799,7 +854,7 @@ function AppShell() {
               return (
                 <div className="se-tab-surface" hidden={!active} key={item.key}>
                   <VideoPlayerVisibilityProvider active={active}>
-                    <TabComponent />
+                    <TabComponent onManageModels={openModels} />
                   </VideoPlayerVisibilityProvider>
                 </div>
               );
@@ -815,8 +870,9 @@ function AppShell() {
         </div>
       </div>
 
-        {settingsOpen && (
+        {settingsPage && (
           <AppSettingsDialog
+            initialPage={settingsPage}
             preference={themePreference}
             highContrast={highContrast}
             accentColor={accentColor}

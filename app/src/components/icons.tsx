@@ -427,3 +427,11 @@ export function IconHelp({ size, className }: IconProps) {
     </Svg>
   );
 }
+
+export function IconModels(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M12 2 3 7v10l9 5 9-5V7L12 2ZM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5" />
+    </Svg>
+  );
+}

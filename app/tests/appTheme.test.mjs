@@ -80,6 +80,7 @@ test('自定义主题色规范化并为深浅模式派生可读色阶', () => {
   assert.notEqual(greenChrome.checkerDark, '#1a1820');
   assert.notEqual(amberChrome.surface2, '#f7f5f9');
   assert.notEqual(amberChrome.borderStrong, '#c9c2d1');
+  assert.equal(deriveThemeChromePalette(DEFAULT_THEME_ACCENT, 'light').terminal, '#ffffff');
   assert.equal(deriveThemeChromePalette(DEFAULT_THEME_ACCENT, 'dark').bg, '#0d0b11');
 
   assert.deepEqual(deriveAccentPalette(DEFAULT_THEME_ACCENT, 'dark'), {
@@ -146,7 +147,7 @@ test('Logo 打开应用设置，主题基础设施不改变默认暗色 token', 
 
   assert.match(app, /className="se-rail-brand"[\s\S]*onClick=\{openSettings\}/);
   assert.match(app, /Array\.from\(\{ length: 14 \}, \(_, index\) => <i key=\{index\} \/>\)/);
-  assert.match(app, /const openSettings = useCallback\(\(\) => setSettingsOpen\(true\), \[\]\)/);
+  assert.match(app, /const openSettings = useCallback\(\(\) => setSettingsPage\("appearance"\), \[\]\)/);
   assert.doesNotMatch(app, /settingsModalReleaseRef|registerModalLayer\(\)/);
   assert.match(app, /<span className="se-dialog-title">应用设置<\/span>/);
   assert.match(app, /value: 'system', label: '跟随系统'/);
@@ -156,7 +157,7 @@ test('Logo 打开应用设置，主题基础设施不改变默认暗色 token', 
   assert.match(app, /className="se-settings-swatches"[\s\S]*type="color"[\s\S]*se-settings-hex-input/);
   assert.match(app, /role="radiogroup"[\s\S]*role="radio"[\s\S]*aria-checked/);
   assert.doesNotMatch(app, /<span>(?:显示|可读性)<\/span>|se-settings-accent-value/);
-  assert.match(app, /<div className="se-dialog-foot">\s*<ui\.Button icon=\{<IconClose size=\{14\} \/>\} onClick=\{onClose\}>关闭<\/ui\.Button>/);
+  assert.match(app, /<div className="se-dialog-foot">\s*<ui\.Button icon=\{<IconClose size=\{14\} \/>\} disabled=\{modelBusy\} onClick=\{onClose\}>关闭<\/ui\.Button>/);
   assert.match(main, /initializeAppTheme\(\);[\s\S]*applyThemeAccent\([\s\S]*applyHighContrastTokens\(/);
   assert.match(provider, /applyThemeAccent\(accentColor, colorScheme\);[\s\S]*applyHighContrastTokens\(highContrast, colorScheme\)/);
   assert.match(provider, /query\.addEventListener\('change', update\)/);

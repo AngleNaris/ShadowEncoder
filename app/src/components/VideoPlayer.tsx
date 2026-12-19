@@ -22,6 +22,7 @@ import {
   type PlayerSelectionEvent,
   type PlayerStatus,
 } from '../lib/ffmpeg';
+import { player as desktopPlayer } from '../lib/desktopBindings';
 import { clearOutputCropSelection } from '../lib/outputDimensions';
 import {
   isModalLayerOpen,
@@ -41,6 +42,8 @@ export interface CropRectResult {
 export interface VideoPlayerHandle {
   loadVideo: (src: string) => void;
   getCurrentTime: () => number;
+  seek: (seconds: number) => void;
+  setCropRect: (rect: CropRectResult) => void;
   getCropRect: () => CropRectResult;
   getMediaDimensions: () => { width: number; height: number } | null;
   setCropAspect: (w: number, h: number) => void;
@@ -53,6 +56,7 @@ interface Props {
   /** 原始本地路径：供原生播放器使用，非 Windows 平台也可用于 Blob 回退。 */
   filePath?: string;
   onFrame?: (timeSec: number) => void;
+  onMediaReady?: () => void;
   onCropChange?: (rect: CropRectResult) => void;
   compact?: boolean;
   /** 需要透明棋盘格时 true；普通预览 false 直接用 video 更省 */
@@ -1277,10 +1281,69 @@ const VideoPlayerImpl = forwardRef<VideoPlayerHandle, Props>((props, ref) => {
     return { x, y, w, h };
   }, [getMediaDimensions, getVideoBounds]);
 
+  function setCropRect(r: CropRectResult) {
+    const bounds = getVideoBounds();
+    const { width, height } = getMediaDimensions();
+    if (!bounds || !width || !height) return false;
+    if (r.x < 0 || r.y < 0 || r.w <= 0 || r.h <= 0 || r.x + r.w > width || r.y + r.h > height) return false;
+    setCropState({ x: bounds.x + bounds.w * r.x / width, y: bounds.y + bounds.h * r.y / height,
+      w: bounds.w * r.w / width, h: bounds.h * r.h / height });
+    return true;
+  }
+
+  useEffect(() => {
+    desktopPlayer.command = (action, args) => {
+      const [x, y, w, h] = args.map(Number);
+      if (action !== 'preview step' && args.some(v => !Number.isFinite(Number(v)))) throw new Error('需要有限数值');
+      if (action === 'preview status') return { path: filePathRef.current, time: timeRef.current,
+        duration: durationRef.current, playing: playingRef.current, loop: loopRef.current,
+        dimensions: getMediaDimensions(), crop: getCropRect(), cropEnabled };
+      if (!ready || controlsDisabled || !filePathRef.current) throw new Error('播放器尚未就绪');
+      switch (action) {
+        case 'preview step':
+          if (args[0] !== 'forward' && args[0] !== 'backward') throw new Error('请选择 forward 或 backward');
+          stepFrame(args[0]);
+          break;
+        case 'preview play':
+        case 'preview pause':
+          if (playingRef.current !== (action === 'preview play')) togglePlay();
+          break;
+        case 'preview seek':
+          if (x < 0 || x > durationRef.current) throw new Error('超出播放范围');
+          seek(x);
+          break;
+        case 'preview loop':
+          if (x < 0 || y < x || y > durationRef.current) throw new Error('循环区间无效');
+          if (props.onRangeStartChange && y > x) {
+            if (!props.onRangeEndChange) throw new Error('请先关闭固定时长');
+            props.onRangeStartChange(x);
+            props.onRangeEndChange(y);
+          }
+          props.onRangeLoopingChange?.(y > x);
+          loopRef.current = { s: x, e: y };
+          break;
+        case 'preview clear-crop':
+        case 'preview crop':
+          if (!cropEnabled || cropLocked) throw new Error('当前页面不可裁剪');
+          if (!args.length) clearOutputCropSelection(setCropState, onCropChangeRef.current);
+          else {
+            if (!setCropRect({ x, y, w, h })) throw new Error('裁剪矩形无效');
+            onCropChangeRef.current?.({ x, y, w, h });
+          }
+          break;
+        default: throw new Error('不支持此播放器命令');
+      }
+      return { accepted: true };
+    };
+    return () => { delete desktopPlayer.command; };
+  });
+
   useImperativeHandle(ref, () => ({
     loadVideo: loadSource,
     getCurrentTime: () => mpvActiveRef.current ? timeRef.current : (videoRef.current?.currentTime ?? 0),
     getCropRect,
+    seek: (seconds) => seek(seconds),
+    setCropRect,
     getMediaDimensions: () => {
       const dimensions = getMediaDimensions();
       return dimensions.width > 0 && dimensions.height > 0 ? { ...dimensions } : null;
@@ -1290,7 +1353,14 @@ const VideoPlayerImpl = forwardRef<VideoPlayerHandle, Props>((props, ref) => {
     setLoopRange: (s: number, e: number) => {
       loopRef.current = { s: Math.max(0, s), e: Math.max(0, e) };
     },
-  }), [getCropRect, loadSource, setCropAspect, setCropState]);
+  }), [getCropRect, loadSource, setCropAspect, setCropState, getMediaDimensions, getVideoBounds, controlsDisabled]);
+
+  const notifiedPath = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!ready || !props.filePath || notifiedPath.current === props.filePath || !props.onMediaReady) return;
+    notifiedPath.current = props.filePath;
+    props.onMediaReady();
+  }, [ready, props.filePath, props.onMediaReady]);
 
   const cropPoint = (event: React.PointerEvent, bounds: VideoBounds, clampOutside = false) => {
     const stage = stageRef.current;
@@ -1591,9 +1661,8 @@ const VideoPlayerImpl = forwardRef<VideoPlayerHandle, Props>((props, ref) => {
     needPaintRef.current = true;
   };
 
-  const onSeek = (event: React.ChangeEvent<HTMLInputElement>) => {
+  function seek(nextTime: number) {
     if (controlsDisabled) return;
-    const nextTime = parseFloat(event.target.value);
     if (!Number.isFinite(nextTime)) return;
     if (mpvActiveRef.current) {
       void playerSeek(mpvPlayerId, nextTime)
@@ -1840,7 +1909,7 @@ const VideoPlayerImpl = forwardRef<VideoPlayerHandle, Props>((props, ref) => {
             max={duration || 0}
             step={0.001}
             value={time}
-            onChange={onSeek}
+            onChange={event => seek(Number(event.target.value))}
             disabled={!ready || controlsDisabled}
             style={{
               background: duration > 0

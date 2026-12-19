@@ -22,18 +22,18 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import * as ui from './ui';
-import { IconFolder, IconHelp, IconRedo, IconTrash, IconUndo, IconUpdate } from './icons';
+import { IconCaretDown, IconPlus, IconFolder, IconHelp, IconRedo, IconTrash, IconUndo, IconUpdate } from './icons';
 import { pickPath } from '../lib/ffmpeg';
 import { evaluateWorkflowScript } from '../lib/workflowScript';
 import { TemplateEditor, TEMPLATE_TOKENS } from './OutputSettings';
 import {
   PresetManageDialog,
-  usePresets,
+  usePresetStore, TYPE_LABEL,
   type Preset,
   type PresetBuilderCtx,
 } from './presetSystem';
 import {
-  WORKFLOW_ACTION_LABELS,
+  WORKFLOW_ACTION_LABELS, WORKFLOW_ACTIONS,
   cloneWorkflowDefinition,
   normalizeWorkflowDefinition,
   type WorkflowActionKind,
@@ -43,7 +43,7 @@ import {
   WORKFLOW_GRAPH_START_ID,
   WORKFLOW_GRAPH_START_PORT,
   connectWorkflowGraph,
-  createWorkflowGraphAction,
+  graphId, createWorkflowGraphAction,
   createWorkflowGraphFilter,
   createWorkflowGraphGate,
   createWorkflowGraphLogic,
@@ -82,15 +82,12 @@ type FlowNodeData = {
   isValidConnection: IsValidConnection<Edge>;
   onChangeNode: (node: WorkflowGraphNode) => void;
   onDeleteNode: (id: string) => void;
+  onToggle?: () => void;
 };
 type FlowNode = Node<FlowNodeData, 'workflow'>;
 
-const ACTION_PRESET_LABELS: Record<WorkflowActionKind, string> = {
-  backup: '备份预设',
-  transcode: '编码预设',
-  mix: '混音预设',
-  check: '检测预设',
-};
+const ACTION_PRESET_LABELS = Object.fromEntries(WORKFLOW_ACTIONS.map(kind =>
+  [kind, TYPE_LABEL[kind === 'transcode' ? 'encode' : kind] + '预设'])) as Record<WorkflowActionKind, string>;
 const LOGIC_LABELS: Record<WorkflowGraphLogicKind, string> = {
   count: '素材计数',
   math: '数值运算',
@@ -104,12 +101,14 @@ const PROBE_LABELS: Record<WorkflowGraphProbeMetric, string> = {
   reverse_index: '倒序序号',
 };
 
-function useWorkflowPresetSets(): WorkflowPresetSets {
-  const backup = usePresets('backup').presets;
-  const transcode = usePresets('encode').presets;
-  const mix = usePresets('mix').presets;
-  const check = usePresets('check').presets;
-  return useMemo(() => ({ backup, transcode, mix, check }), [backup, check, mix, transcode]);
+export function workflowPresetSets(list: Preset[]): WorkflowPresetSets {
+  return Object.fromEntries(WORKFLOW_ACTIONS.map(kind =>
+    [kind, list.filter(p => p.type === (kind === 'transcode' ? 'encode' : kind))])) as WorkflowPresetSets;
+}
+
+export function useWorkflowPresetSets(): WorkflowPresetSets {
+  const store = usePresetStore();
+  return useMemo(() => workflowPresetSets(Object.values(store).flat()), [store]);
 }
 function presetOptions(presets: Preset[]) {
   return presets.length ? presets.map((preset) => ({ label: preset.name, value: preset.id })) : [{ label: '没有可用预设', value: '' }];
@@ -214,7 +213,7 @@ function WorkflowNodeEditor({ node, presets, removableTrigger, disabled, onChang
     const choices = presets[node.kind];
     const selected = choices.find((preset) => preset.id === node.presetId);
     const stale = selected && (selected.revision ?? 1) !== node.presetRevision;
-    const issue = !selected ? `请选择${ACTION_PRESET_LABELS[node.kind]}`
+    const issue = !selected ? ''
       : removableTrigger && node.kind === 'backup' && selected.params?.operation === 'move' ? '磁盘触发流程禁止移动源盘'
         : stale ? '预设已更新' : '';
     return (
@@ -224,6 +223,7 @@ function WorkflowNodeEditor({ node, presets, removableTrigger, disabled, onChang
           <ui.ComboBox
             value={node.presetId}
             options={presetOptions(choices)}
+            placeholder={choices.length ? '请选择' : '请先在工作页保存预设'}
             onChange={(presetId) => {
               const preset = choices.find((item) => item.id === presetId);
               onChange({ ...node, presetId, presetRevision: preset?.revision ?? 1 });
@@ -285,10 +285,19 @@ const WorkflowFlowNode = memo(function WorkflowFlowNode({ id, data, selected }: 
   }
   const node = data.graphNode!;
   const ports = workflowNodePorts(node);
+  const bound = node.type === 'action' ? data.presets[node.kind].find(p => p.id === node.presetId) : null;
   return (
     <div className={`se-workflow-flow-node is-${node.type}${selected ? ' selected' : ''}`}>
       <div className="se-workflow-node-header">
-        <div><span>{nodeCategory(node)}</span><strong>{nodeTitle(node)}</strong></div>
+        <div className="se-workflow-node-caption">
+          <strong>{nodeTitle(node)}</strong>
+          {node.type === 'action' ? <span className={!bound ? 'is-missing' : ''} title={bound?.name}>
+            {bound?.name ?? (data.expanded ? nodeCategory(node) : '未选择预设')}
+          </span> : <span>{nodeCategory(node)}</span>}
+        </div>
+        <button type="button" className="se-node-toggle nodrag" aria-expanded={data.expanded}
+          aria-label={data.expanded ? '收起参数' : '展开参数'} title={data.expanded ? '收起参数' : '展开参数'}
+          onDoubleClick={e => e.stopPropagation()} onClick={data.onToggle}><IconCaretDown size={14} /></button>
         <ui.Button className="se-icon-btn nodrag" icon={<IconTrash size={13} />} title="删除节点" onClick={() => data.onDeleteNode(node.id)} disabled={data.disabled} />
       </div>
       <div className="se-workflow-port-grid">
@@ -312,7 +321,7 @@ function WorkflowGraphCanvas({ graph, issue, onChange, disabled, presets, remova
   presets: WorkflowPresetSets;
   removableTrigger: boolean;
   focusNodeId: string;
-  onFocusHandled: () => void;
+  onFocusHandled: (next?: string) => void;
   onCreate: (kind: WorkflowNodeCreateKind, position: { x: number; y: number }) => void;
   canUndo: boolean;
   canRedo: boolean;
@@ -349,7 +358,7 @@ function WorkflowGraphCanvas({ graph, issue, onChange, disabled, presets, remova
   }, [graph]);
   const graphNodes = useMemo<FlowNode[]>(() => [
     ...(graph.startEnabled === false ? [] : [{ id: WORKFLOW_GRAPH_START_ID, type: 'workflow' as const, position: graph.startPosition, deletable: !disabled, draggable: !disabled, data: { start: true, expanded: false, disabled, presets, removableTrigger, activeConnection, isValidConnection, onChangeNode: updateNode, onDeleteNode: deleteNode } }]),
-    ...graph.nodes.map((node): FlowNode => ({ id: node.id, type: 'workflow', position: node.position, draggable: !disabled, deletable: !disabled, data: { graphNode: node, expanded: expandedId === node.id, disabled, presets, removableTrigger, activeConnection, isValidConnection, onChangeNode: updateNode, onDeleteNode: deleteNode } })),
+    ...graph.nodes.map((node): FlowNode => ({ id: node.id, type: 'workflow', position: node.position, draggable: !disabled, deletable: !disabled, data: { graphNode: node, expanded: expandedId === node.id, onToggle: () => setExpandedId(current => current === node.id ? '' : node.id), disabled, presets, removableTrigger, activeConnection, isValidConnection, onChangeNode: updateNode, onDeleteNode: deleteNode } })),
   ], [activeConnection, deleteNode, disabled, expandedId, graph.nodes, graph.startPosition, graph.startEnabled, isValidConnection, presets, removableTrigger, updateNode]);
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>(graphNodes);
   const edges = useMemo<Edge[]>(() => graph.edges.map((edge) => ({ id: edge.id, source: edge.source, sourceHandle: `out:${edge.sourcePort}`, target: edge.target, targetHandle: `in:${edge.targetPort}`, className: `se-workflow-edge is-${workflowNodePorts(graph.nodes.find((node) => node.id === edge.target)!).inputs.find((port) => port.id === edge.targetPort)?.type ?? 'media'}`, interactionWidth: 28 })), [graph.edges, graph.nodes]);
@@ -363,8 +372,10 @@ function WorkflowGraphCanvas({ graph, issue, onChange, disabled, presets, remova
 
   useEffect(() => {
     if (!focusNodeId) return;
+    if (focusNodeId !== WORKFLOW_GRAPH_START_ID) setExpandedId(focusNodeId);
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const frame = requestAnimationFrame(() => {
+      viewportRef.current?.scrollIntoView({ block: 'nearest', behavior: reduced ? 'instant' : 'smooth' });
       void flow.fitView({ nodes: [{ id: focusNodeId }], duration: reduced ? 0 : 320, padding: 0.45, maxZoom: 1.05 });
       onFocusHandled();
     });
@@ -395,13 +406,34 @@ function WorkflowGraphCanvas({ graph, issue, onChange, disabled, presets, remova
       else onRedo();
     }
   }, [canRedo, canUndo, disabled, onRedo, onUndo]);
+  const openNodePicker = () => {
+    if (disabled || !viewportRef.current) return;
+    viewportRef.current.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const box = viewportRef.current.getBoundingClientRect();
+    const center = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    const position = flow.screenToFlowPosition(center);
+    setMenu({ x: center.x - 110, y: box.top + 44, graphX: position.x - 134, graphY: position.y - 60 });
+  };
   const contextItems: ui.ContextMenuItem[] = menu?.nodeId ? [
-    { label: '聚焦节点', onSelect: () => void flow.fitView({ nodes: [{ id: menu.nodeId! }], duration: 280, padding: 0.45, maxZoom: 1.05 }) },
+    { label: '聚焦节点', onSelect: () => void flow.fitView({ nodes: [{ id: menu.nodeId! }], duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 280, padding: 0.45, maxZoom: 1.05 }) },
+    { label: '复制节点', disabled: disabled || menu.nodeId === WORKFLOW_GRAPH_START_ID, onSelect: () => {
+      const original = graph.nodes.find(n => n.id === menu.nodeId);
+      if (!original) return;
+      const copy = { ...structuredClone(original), id: graphId('copy'),
+        position: { x: original.position.x + 300, y: original.position.y + 24 } };
+      onChange({ ...graph, nodes: [...graph.nodes, copy] });
+      onFocusHandled(copy.id);
+    } },
     { label: '删除节点', danger: true, separatorBefore: true, disabled, onSelect: () => deleteNode(menu.nodeId!) },
   ] : menu?.edgeId ? [{ label: '删除连线', danger: true, disabled, onSelect: () => onChange(removeWorkflowGraphEdge(graph, menu.edgeId!)) }] : [
     { label: '输入素材', groupLabel: '来源', disabled: disabled || graph.startEnabled !== false, onSelect: () => onChange({ ...graph, startEnabled: true, startPosition: { x: menu!.graphX, y: menu!.graphY } }) },
     { label: '高级自定义', groupLabel: '脚本', disabled, onSelect: () => createAtMenu('script') },
-    ...(['backup', 'transcode', 'mix', 'check'] as WorkflowActionKind[]).map((kind, index) => ({ label: WORKFLOW_ACTION_LABELS[kind].split(' · ').pop() ?? WORKFLOW_ACTION_LABELS[kind], groupLabel: index === 0 ? '执行' : undefined, disabled, onSelect: () => createAtMenu(kind) })),
+    ...WORKFLOW_ACTIONS.map((kind, index) => {
+      const [group, label] = WORKFLOW_ACTION_LABELS[kind].split(' · ');
+      const previous = WORKFLOW_ACTION_LABELS[WORKFLOW_ACTIONS[index - 1]];
+      return { label, groupLabel: index === 0 || !previous.startsWith(group) ? group : undefined,
+        disabled, onSelect: () => createAtMenu(kind) };
+    }),
     { label: '长边', groupLabel: '检测', disabled, onSelect: () => createAtMenu('long_edge') },
     { label: '帧率', disabled, onSelect: () => createAtMenu('frame_rate') },
     { label: '列表序号', disabled, onSelect: () => createAtMenu('list_index') },
@@ -414,7 +446,7 @@ function WorkflowGraphCanvas({ graph, issue, onChange, disabled, presets, remova
     { label: '素材筛选', disabled, onSelect: () => createAtMenu('filter') },
     { label: '输出设置覆盖', groupLabel: '输出', disabled, onSelect: () => createAtMenu('outputOverride') },
     { label: '文件输出', disabled, onSelect: () => createAtMenu('output') },
-    { label: '适应全部节点', groupLabel: '画布', onSelect: () => void flow.fitView({ duration: 280, padding: 0.18 }) },
+    { label: '适应全部节点', groupLabel: '画布', onSelect: () => void flow.fitView({ duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 280, padding: 0.18 }) },
   ];
 
   return (
@@ -463,7 +495,7 @@ function WorkflowGraphCanvas({ graph, issue, onChange, disabled, presets, remova
         connectionRadius={30}
         deleteKeyCode={disabled ? null : ['Backspace', 'Delete']}
         nodesConnectable={!disabled}
-        connectOnClick={false}
+        connectOnClick={!disabled}
         elementsSelectable
         fitView
         fitViewOptions={{ padding: 0.18, maxZoom: 1 }}
@@ -471,6 +503,9 @@ function WorkflowGraphCanvas({ graph, issue, onChange, disabled, presets, remova
       >
         <Background variant={BackgroundVariant.Dots} gap={20} size={1} />
         <Controls showInteractive={false} position="bottom-right" />
+        <Panel position="top-left" className="se-workflow-canvas-tools se-workflow-add">
+          <ControlButton aria-label="添加节点" title="添加节点" disabled={disabled} onClick={openNodePicker}><IconPlus size={15} /></ControlButton>
+        </Panel>
         <Panel position="top-right" className="se-workflow-canvas-tools">
           <ControlButton aria-label="撤销" title="撤销" disabled={disabled || !canUndo} onClick={onUndo}><IconUndo size={15} /></ControlButton>
           <ControlButton aria-label="重做" title="重做" disabled={disabled || !canRedo} onClick={onRedo}><IconRedo size={15} /></ControlButton>
@@ -478,15 +513,15 @@ function WorkflowGraphCanvas({ graph, issue, onChange, disabled, presets, remova
         </Panel>
       </ReactFlow>
       {issue && <div className="se-workflow-validation" role="status">{issue}</div>}
-      <ui.ContextMenu open={Boolean(menu)} x={menu?.x ?? 0} y={menu?.y ?? 0} items={contextItems} onClose={() => setMenu(null)} />
+      <ui.ContextMenu searchLabel={menu && !menu.nodeId && !menu.edgeId ? '搜索节点' : undefined} open={Boolean(menu)} x={menu?.x ?? 0} y={menu?.y ?? 0} items={contextItems} onClose={() => setMenu(null)} />
       <dialog ref={helpDialogRef} className="se-workflow-help-dialog" aria-labelledby="workflow-help-title" onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
         <div className="se-workflow-help-content">
           <header><strong id="workflow-help-title">画布操作</strong></header>
           <dl>
             <div><dt>选择</dt><dd>单击节点或连线；左键拖动画框选</dd></div>
-            <div><dt>参数</dt><dd>双击节点展开，再次双击收起</dd></div>
+            <div><dt>参数</dt><dd>单击箭头或双击节点展开、收起参数</dd></div>
             <div><dt>移动</dt><dd>拖动节点；中键或 Alt + 左键拖动画布</dd></div>
-            <div><dt>连线</dt><dd>从输出连接点拖至兼容的输入连接点</dd></div>
+            <div><dt>连线</dt><dd>依次点击输出和输入端口，也可拖动连线</dd></div>
             <div><dt>缩放</dt><dd>滚动鼠标滚轮</dd></div>
             <div><dt>菜单</dt><dd>右击画布、节点或连线</dd></div>
             <div><dt>删除</dt><dd>选中后按 Delete</dd></div>
@@ -558,7 +593,7 @@ export function WorkflowEditor({ value, onChange, disabled, issue }: {
   return (
     <>
       <ui.ParamGroup title="触发条件"><ui.AnimatedFieldGrid rows={triggerRows} /></ui.ParamGroup>
-      <ui.ParamGroup title="流程画布"><WorkflowGraphCanvasProvider graph={graph} issue={graphIssues[0] ?? issue} onChange={commitGraph} disabled={disabled} presets={presets} removableTrigger={value.trigger.kind === 'removable'} focusNodeId={focusNodeId} onFocusHandled={() => setFocusNodeId('')} onCreate={createNode} canUndo={pastGraphs.length > 0} canRedo={futureGraphs.length > 0} onUndo={undoGraph} onRedo={redoGraph} /></ui.ParamGroup>
+      <ui.ParamGroup title="流程画布"><WorkflowGraphCanvasProvider graph={graph} issue={graphIssues[0] ?? issue} onChange={commitGraph} disabled={disabled} presets={presets} removableTrigger={value.trigger.kind === 'removable'} focusNodeId={focusNodeId} onFocusHandled={(next = '') => setFocusNodeId(next)} onCreate={createNode} canUndo={pastGraphs.length > 0} canRedo={futureGraphs.length > 0} onUndo={undoGraph} onRedo={redoGraph} /></ui.ParamGroup>
     </>
   );
 }

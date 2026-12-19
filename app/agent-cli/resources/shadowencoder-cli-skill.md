@@ -1,20 +1,20 @@
 ---
 name: shadowencoder-cli
 description: Operate a running ShadowEncoder instance through its reversible, user-visible local CLI. Use it to inspect media queues, edit presets one field at a time, compose DIT workflows, request supported non-destructive jobs, monitor events, and undo Agent operations.
-version: 2
+version: 3
 ---
 
 # ShadowEncoder Agent CLI
 
-Use `shadowencoder-cli` only with an already running ShadowEncoder application. The Rust command service is the single state authority, while the GUI stays visible, reflects Agent changes, and lets the user interrupt work. Except for `help` and `--version`, commands return `APP_NOT_RUNNING` when the application is closed.
+Use `shadowencoder-cli` only with an already running ShadowEncoder application. The Rust command service is the single state authority, while the GUI stays visible, reflects Agent changes, and lets the user interrupt work. Except for `help`, `capabilities` and `--version`, commands return `APP_NOT_RUNNING` when the application is closed.
 
 ## Mandatory Rules
 
 1. Run `shadowencoder-cli status --json` before the first operation.
 2. Run the relevant `show --json` command before a mutation and use its exact current `revision`.
 3. Change exactly one field, one list item, one source, one workflow node, or one workflow edge per command.
-4. Never look for batch mutation, JSON Patch, import, whole-object replacement, arbitrary FFmpeg arguments, shell execution, overwrite, source deletion, or DIT move behavior. These capabilities are intentionally unavailable.
-5. After each write, retain `operationId`, `sequence`, `entityRevision`, and `reversible` from the receipt.
+4. Use only advertised commands. Do not send raw IPC, arbitrary FFmpeg arguments, or force an overwrite.
+5. Keep receipts when provided. Desktop actions are outside the Agent undo stack. Read back state after edits.
 6. On `REVISION_CONFLICT`, read the target again and reassess. Never retry with a guessed revision.
 7. On `UNDO_CONFLICT` or `OUTPUT_CHANGED`, stop. Never force an undo over user changes.
 8. Run `undo` once per operation. There is no multi-step undo flag.
@@ -25,6 +25,7 @@ Use `shadowencoder-cli` only with an already running ShadowEncoder application. 
 
 ```text
 shadowencoder-cli --version
+shadowencoder-cli capabilities
 shadowencoder-cli status --json
 shadowencoder-cli schema list --json
 ```
@@ -43,6 +44,7 @@ When it is absent, the CLI uses a stable current-user default session. Explicit 
 shadowencoder-cli help
 shadowencoder-cli help command <command>
 shadowencoder-cli --version
+shadowencoder-cli capabilities
 shadowencoder-cli status --json
 shadowencoder-cli watch --jsonl [--after <sequence>]
 shadowencoder-cli schema list --json
@@ -92,7 +94,7 @@ shadowencoder-cli workflow edge-remove <workflow-id> <edge-id> --revision <n>
 
 Node kinds are:
 
-- Actions: `backup`, `transcode`, `mix`, `check`
+- Actions: `backup`, `transcode`, `mix`, `check`, `alpha`, `upscale`, `matting`, `segment`, `screenshot`, `gif`, `webp`, `sequence`
 - Filter: `filter`
 - Probes: `long_edge`, `frame_rate`, `list_index`, `reverse_index`
 - Logic: `count`, `math`, `compare`, `boolean`
@@ -129,7 +131,17 @@ shadowencoder-cli task show <task-id> --json
 shadowencoder-cli watch --jsonl
 ```
 
-Supported task functions are `encode`, `mix`, `check`, `alpha`, `backup`, `workflow`, `screenshot`, `gif`, `webp`, `sequence`, and `segment`. Backup presets using move are denied. Agent workflows must use a manual trigger and cannot reference a move preset. For screenshot, GIF, WebP and segment jobs, set startSeconds on the preset. Moving images also require endSeconds or a fixed duration. For sequence exports, fullDuration=true uses each entire input. Undo verifies the original frame hashes and preserves subsequently added files. Crop values cropX, cropY, cropWidth and cropHeight are optional source pixels and must be supplied together. Segment requires clipPresetId referencing an encode preset. Each task uses its captured preset revision and selected video paths.
+The 13 functions are `encode`, `mix`, `check`, `alpha`, `backup`, `workflow`, `screenshot`, `gif`, `webp`, `sequence`, `segment`, `upscale` and `matting`. Use `--scope selected` unless the user requested all sources. Capture startSeconds and endSeconds or a fixed duration for time ranges. Sequence allows fullDuration. Crop fields are source pixels, supplied together. Segment uses clipPresetId. Use model list for native imageScale/videoScale choices. Check installed status before running. A normal task only accepts manual non-moving workflows. Use the preview commands below for moves and disk triggers.
+
+## Desktop actions and confirmation
+
+Use `capabilities` or `help --json` offline to enumerate supported commands, arguments, revision requirements, examples and recovery hints. For a specific operation use `help command model remove --json`. Use `schema show FUNCTION` for field constraints.
+
+- `desktop tab FUNCTION` changes the active page. `preset current FUNCTION` and `preset apply ID --revision N` can also switch pages. Inspect before applying. Use `preset save-current FUNCTION NAME` to capture all values. Import appends new IDs. Check linked presets after cross-library import.
+- `source tree` shows expanded paths. Select sources, use `group create LABEL` and inspect `group list`. Groups are session-only. `preview status` reports player availability, seconds and the crop. Use `preview step forward` to step a frame. Use `preview region X Y WIDTH HEIGHT` with normalized coordinates on the upscale page. Use `preview compare status` on the upscale page and `preview compare original|result|split` for the latest output. Split is for images. Switching video source preserves the playback time. Check `schema show upscale` and `capabilities` for model-specific settings. Use `preview matte run`, `preview matte status` and `preview matte mask` on the matting page. Use `settings show` for theme, accent and high contrast.
+- `model list` returns model IDs. `model download MODEL`, `model verify MODEL` and `model install-runtime` return acceptance. Inspect `desktop status` until running is false and check errors and outputs. Use `desktop cancel` for the current desktop operation.
+- First call `backup move ID --revision N`, `workflow run ID --revision N`, `model remove MODEL`, `source clear`, `group remove ID`, `preset delete ID --revision N` or `undo` without a token. If `requiresConfirmation` is true, present the exact impact to the user and wait for explicit approval. Repeat the same command with `--confirm TOKEN` only after approval. Never infer approval from a preview. Tokens expire in five minutes and are bound to the session and impact. Re-preview after changes. Never auto-retry ambiguous writes.
+
 
 Require a terminal task state; do not infer completion from CLI process exit. Outputs must be newly created. A completed task can be undone only while every owned output still exists and matches its completion hash.
 
@@ -177,7 +189,7 @@ The two fields are intentionally separate commands.
 - `UNDO_CONFLICT`: stop; later state would be overwritten.
 - `HISTORY_EMPTY`: there is nothing to undo.
 - `TASK_BUSY`: wait or ask whether the visible task should be canceled.
-- `DESTRUCTIVE_COMMAND_DENIED`: choose a non-destructive operation.
+- `DESTRUCTIVE_COMMAND_DENIED`: inspect the dedicated preview command and request explicit approval.
 - `OUTPUT_CHANGED`: do not delete the modified output.
 - `PERMISSION_DENIED`: report the exact resource and permission failure.
 

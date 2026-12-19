@@ -1,0 +1,771 @@
+{
+  "version": 3,
+  "requiresDesktop": true,
+  "functions": [
+    "encode",
+    "mix",
+    "check",
+    "alpha",
+    "screenshot",
+    "segment",
+    "sequence",
+    "gif",
+    "webp",
+    "backup",
+    "workflow",
+    "upscale",
+    "matting"
+  ],
+  "scope": [
+    "selected",
+    "all"
+  ],
+  "rules": {
+    "revision": "Use the revision returned by preset show or source list. Never retry stale mutations blindly.",
+    "confirmation": "Preview first. Show impact to the user, then repeat identical arguments with --confirm TOKEN only after explicit approval. One session, one use, five minutes.",
+    "output": "JSON response: ok, result or error. watch uses JSONL. Export writes a new file and refuses overwrite.",
+    "preview": "Use desktop tab before preview. Player crop uses source pixels. Supersampling text protection uses normalized x y width height within [0,1] on the upscale page. Use preview matte on the matting page. After upscale use preview compare status, then original, result or split (images only).",
+    "upscale": "Native image options by imageModel: kandinsky_imagesr_2 uses kandinskyCreativity (0-8, default 4, lower preserves source). seedvr2 uses seedColor (lab), seedInputNoise and seedLatentNoise (0-1, default 0, inject noise). hypir uses hypirPrompt (optional text).",
+    "asynchronous": "accepted means submitted. Poll desktop status for desktop jobs, task show for queued jobs, preview matte status for frame previews.",
+    "userConsent": "Never supply a confirmation token without showing the exact impact to the user and receiving explicit permission.",
+    "defaults": "Use preset save-current to capture page defaults. Use preset show after a write. Preset imports append new IDs; verify linked IDs after import."
+  },
+  "recovery": {
+    "APP_NOT_RUNNING": "Start the desktop app, then run status.",
+    "REVISION_CONFLICT": "Read affected object again and reconcile changes.",
+    "TASK_BUSY": "Check task list and desktop status. Wait or cancel the intended task.",
+    "VALIDATION_ERROR": "Check help --json and schema show <function>.",
+    "DESTRUCTIVE_COMMAND_DENIED": "Use backup move or model remove to preview the exact impact.",
+    "OUTPUT_CHANGED": "Preserve the modified output. Do not retry undo."
+  },
+  "commands": [
+    {
+      "name": "status",
+      "usage": "status",
+      "revision": false
+    },
+    {
+      "name": "watch",
+      "usage": "watch --jsonl [--after N]",
+      "revision": false
+    },
+    {
+      "name": "schema list",
+      "usage": "schema list",
+      "revision": false
+    },
+    {
+      "name": "schema show",
+      "usage": "schema show FUNCTION",
+      "revision": false
+    },
+    {
+      "name": "preset list",
+      "usage": "preset list [--type FUNCTION]",
+      "revision": false
+    },
+    {
+      "name": "preset show",
+      "usage": "preset show ID",
+      "revision": false
+    },
+    {
+      "name": "preset create",
+      "usage": "preset create --type FUNCTION --name NAME",
+      "revision": false
+    },
+    {
+      "name": "preset rename",
+      "usage": "preset rename ID NAME --revision N",
+      "revision": true
+    },
+    {
+      "name": "preset set",
+      "usage": "preset set ID FIELD VALUE --revision N",
+      "revision": true
+    },
+    {
+      "name": "preset item-add",
+      "usage": "preset item-add ID FIELD VALUE --revision N",
+      "revision": true
+    },
+    {
+      "name": "preset item-remove",
+      "usage": "preset item-remove ID FIELD ITEM_ID --revision N",
+      "revision": true
+    },
+    {
+      "name": "preset delete",
+      "usage": "preset delete ID --revision N [--confirm TOKEN]",
+      "revision": true,
+      "previewRequired": true
+    },
+    {
+      "name": "source list",
+      "usage": "source list",
+      "revision": false
+    },
+    {
+      "name": "source add",
+      "usage": "source add PATH",
+      "revision": false
+    },
+    {
+      "name": "source remove",
+      "usage": "source remove ID --revision N",
+      "revision": true
+    },
+    {
+      "name": "source select",
+      "usage": "source select ID --revision N",
+      "revision": true
+    },
+    {
+      "name": "source unselect",
+      "usage": "source unselect ID --revision N",
+      "revision": true
+    },
+    {
+      "name": "workflow node-add",
+      "usage": "workflow node-add ID KIND --revision N",
+      "revision": true
+    },
+    {
+      "name": "workflow node-set",
+      "usage": "workflow node-set ID NODE FIELD VALUE --revision N",
+      "revision": true
+    },
+    {
+      "name": "workflow node-remove",
+      "usage": "workflow node-remove ID NODE --revision N",
+      "revision": true
+    },
+    {
+      "name": "workflow edge-add",
+      "usage": "workflow edge-add ID SOURCE PORT TARGET PORT --revision N",
+      "revision": true
+    },
+    {
+      "name": "workflow edge-remove",
+      "usage": "workflow edge-remove ID EDGE --revision N",
+      "revision": true
+    },
+    {
+      "name": "workflow script-set",
+      "usage": "workflow script-set ID NODE --file PATH --revision N",
+      "revision": true
+    },
+    {
+      "name": "workflow validate",
+      "usage": "workflow validate ID",
+      "revision": false
+    },
+    {
+      "name": "task list",
+      "usage": "task list",
+      "revision": false
+    },
+    {
+      "name": "task show",
+      "usage": "task show ID",
+      "revision": false
+    },
+    {
+      "name": "task start",
+      "usage": "task start FUNCTION --preset ID --scope selected|all --revision N",
+      "revision": true
+    },
+    {
+      "name": "task cancel",
+      "usage": "task cancel ID",
+      "revision": false
+    },
+    {
+      "name": "history list",
+      "usage": "history list",
+      "revision": false
+    },
+    {
+      "name": "undo",
+      "usage": "undo [--confirm TOKEN]",
+      "revision": false,
+      "previewRequired": true
+    },
+    {
+      "name": "desktop status",
+      "usage": "desktop status",
+      "params": [],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "desktop tab",
+      "usage": "desktop tab FUNCTION",
+      "params": [
+        "FUNCTION"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "desktop cancel",
+      "usage": "desktop cancel",
+      "params": [],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "settings show",
+      "usage": "settings show",
+      "params": [],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "settings set",
+      "usage": "settings set theme|accent|highContrast VALUE",
+      "params": [
+        "theme|accent|highContrast",
+        "VALUE"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "model list",
+      "usage": "model list",
+      "params": [],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "model download",
+      "usage": "model download MODEL",
+      "params": [
+        "MODEL"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "model verify",
+      "usage": "model verify MODEL",
+      "params": [
+        "MODEL"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "model remove",
+      "usage": "model remove MODEL [--confirm TOKEN]",
+      "params": [
+        "MODEL"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": true
+    },
+    {
+      "name": "model directory",
+      "usage": "model directory PATH|default",
+      "params": [
+        "PATH|default"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "model install-runtime",
+      "usage": "model install-runtime",
+      "params": [],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "source tree",
+      "usage": "source tree",
+      "params": [],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "source activate",
+      "usage": "source activate PATH",
+      "params": [
+        "PATH"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "source expand",
+      "usage": "source expand PATH",
+      "params": [
+        "PATH"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "source select-all",
+      "usage": "source select-all",
+      "params": [],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "source select-none",
+      "usage": "source select-none",
+      "params": [],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "source clear",
+      "usage": "source clear [--confirm TOKEN]",
+      "params": [],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": true
+    },
+    {
+      "name": "source reorder",
+      "usage": "source reorder FROM TO before|after",
+      "params": [
+        "FROM",
+        "TO",
+        "before|after"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "source reorder-child",
+      "usage": "source reorder-child PARENT FROM TO before|after",
+      "params": [
+        "PARENT",
+        "FROM",
+        "TO",
+        "before|after"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "group list",
+      "usage": "group list",
+      "params": [],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "group create",
+      "usage": "group create LABEL",
+      "params": [
+        "LABEL"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "group rename",
+      "usage": "group rename ID LABEL",
+      "params": [
+        "ID",
+        "LABEL"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "group remove",
+      "usage": "group remove ID [--confirm TOKEN]",
+      "params": [
+        "ID"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": true
+    },
+    {
+      "name": "group add-selection",
+      "usage": "group add-selection ID",
+      "params": [
+        "ID"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "group remove-selection",
+      "usage": "group remove-selection ID",
+      "params": [
+        "ID"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "group select",
+      "usage": "group select ID",
+      "params": [
+        "ID"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "group unselect",
+      "usage": "group unselect ID",
+      "params": [
+        "ID"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "group reorder",
+      "usage": "group reorder FROM_ID TO_ID before|after",
+      "params": [
+        "FROM_ID",
+        "TO_ID",
+        "before|after"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "group reorder-member",
+      "usage": "group reorder-member ID FROM TO before|after",
+      "params": [
+        "ID",
+        "FROM",
+        "TO",
+        "before|after"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preset current",
+      "usage": "preset current FUNCTION",
+      "params": [
+        "FUNCTION"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preset save-current",
+      "usage": "preset save-current FUNCTION NAME",
+      "params": [
+        "FUNCTION",
+        "NAME"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preset update-current",
+      "usage": "preset update-current ID --revision N",
+      "params": [
+        "ID"
+      ],
+      "desktop": true,
+      "revision": true,
+      "previewRequired": false
+    },
+    {
+      "name": "preset apply",
+      "usage": "preset apply ID --revision N",
+      "params": [
+        "ID"
+      ],
+      "desktop": true,
+      "revision": true,
+      "previewRequired": false
+    },
+    {
+      "name": "preset duplicate",
+      "usage": "preset duplicate ID NAME --revision N",
+      "params": [
+        "ID",
+        "NAME"
+      ],
+      "desktop": true,
+      "revision": true,
+      "previewRequired": false
+    },
+    {
+      "name": "preset reorder",
+      "usage": "preset reorder ID TARGET_ID before|after --revision N",
+      "params": [
+        "ID",
+        "TARGET_ID",
+        "before|after"
+      ],
+      "desktop": true,
+      "revision": true,
+      "previewRequired": false
+    },
+    {
+      "name": "preset export",
+      "usage": "preset export FUNCTION FILE",
+      "params": [
+        "FUNCTION",
+        "FILE"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preset import",
+      "usage": "preset import FUNCTION FILE",
+      "params": [
+        "FUNCTION",
+        "FILE"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "workflow show",
+      "usage": "workflow show ID",
+      "params": [
+        "ID"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preview status",
+      "usage": "preview status",
+      "params": [],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preview play",
+      "usage": "preview play",
+      "params": [],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preview pause",
+      "usage": "preview pause",
+      "params": [],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preview seek",
+      "usage": "preview seek SECONDS",
+      "params": [
+        "SECONDS"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preview crop",
+      "usage": "preview crop X Y WIDTH HEIGHT",
+      "params": [
+        "X",
+        "Y",
+        "WIDTH",
+        "HEIGHT"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preview clear-crop",
+      "usage": "preview clear-crop",
+      "params": [],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preview loop",
+      "usage": "preview loop START END",
+      "params": [
+        "START",
+        "END"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "backup move",
+      "usage": "backup move ID --revision N [--confirm TOKEN]",
+      "params": [
+        "ID"
+      ],
+      "desktop": true,
+      "revision": true,
+      "previewRequired": true
+    },
+    {
+      "name": "workflow run",
+      "usage": "workflow run ID --revision N [--confirm TOKEN]",
+      "params": [
+        "ID"
+      ],
+      "desktop": true,
+      "revision": true,
+      "previewRequired": true
+    },
+    {
+      "name": "source toggle",
+      "usage": "source toggle PATH",
+      "params": [
+        "PATH"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "group remove-member",
+      "usage": "group remove-member ID PATH",
+      "params": [
+        "ID",
+        "PATH"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preview step",
+      "usage": "preview step forward|backward",
+      "params": [
+        "forward|backward"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preview matte",
+      "usage": "preview matte run|status|cancel|original|mask|rgba",
+      "params": [
+        "run|status|cancel|original|mask|rgba"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preview region",
+      "usage": "preview region X Y WIDTH HEIGHT",
+      "params": [
+        "X",
+        "Y",
+        "WIDTH",
+        "HEIGHT"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preview region-clear",
+      "usage": "preview region-clear",
+      "params": [],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preview region-lock",
+      "usage": "preview region-lock true|false",
+      "params": [
+        "true|false"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preview region-batch",
+      "usage": "preview region-batch true|false",
+      "params": [
+        "true|false"
+      ],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preview compare",
+      "usage": "preview compare status|original|split|result",
+      "params": ["mode"],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    },
+    {
+      "name": "preview region-status",
+      "usage": "preview region-status",
+      "params": [],
+      "desktop": true,
+      "revision": false,
+      "previewRequired": false
+    }
+  ],
+  "examples": [
+    "shadowencoder-cli schema show upscale --json",
+    "shadowencoder-cli preset create --type upscale --name SR",
+    "shadowencoder-cli preset set ID imageModel real_esrgan_x2 --revision 1",
+    "shadowencoder-cli task start upscale --scope selected --preset ID --revision 2",
+    "shadowencoder-cli workflow node-add ID matting --revision 3",
+    "shadowencoder-cli model remove MODEL",
+    "shadowencoder-cli desktop tab upscale",
+    "shadowencoder-cli preview region 0.1 0.7 0.8 0.2",
+    "shadowencoder-cli preset save-current upscale Subtitles",
+    "shadowencoder-cli desktop tab matting",
+    "shadowencoder-cli preview matte run",
+    "shadowencoder-cli preview matte status"
+  ]
+}

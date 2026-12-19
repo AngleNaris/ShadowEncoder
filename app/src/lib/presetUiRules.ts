@@ -2,6 +2,8 @@ export type SharedPresetUiType =
   | 'mix'
   | 'check'
   | 'alpha'
+  | 'upscale'
+  | 'matting'
   | 'screenshot'
   | 'segment'
   | 'gif'
@@ -17,6 +19,29 @@ export function isPresetUiFieldVisible(
   key: string,
   state: FieldState,
 ): boolean {
+  if (type === 'upscale') {
+    if (key === 'kandinskyCreativity') return state.imageModel === 'kandinsky_imagesr_2';
+    if (key.startsWith('seed')) return state.imageModel === 'seedvr2';
+    if (key === 'hypirPrompt') return state.imageModel === 'hypir';
+  }
+  if (type === 'alpha') {
+    if (key.startsWith('compose')) return state.direction !== 'decompose';
+    if (key.startsWith('decompose')) {
+      if (state.direction !== 'decompose') return false;
+      if (['decomposeLayout', 'decomposeStackAudio', 'decomposeRange'].includes(key)) return state.decomposeMode === 'stack';
+      if (['decomposeMaskEncoding', 'decomposeSplitAudio'].includes(key)) return state.decomposeMode !== 'stack';
+    }
+  }
+  if (type === 'matting') {
+    if (key === 'adapterId') return state.device === 'directml';
+    if (key === 'transparentEncoding') return state.videoMode === 'transparent';
+    if (key === 'opaqueEncoding' || key === 'background') return state.videoMode !== 'transparent';
+    if (key === 'maskEncoding' || key === 'splitAudio') return state.videoMode === 'split';
+    if (key.startsWith('stack')) return state.videoMode === 'stack';
+  }
+  if (RATIO_TYPES.has(type) && (key === 'startSeconds' || key === 'endSeconds')) {
+    return !(type === 'sequence' && state.fullDuration) && !(key === 'endSeconds' && state.fixedDur);
+  }
   if (RATIO_TYPES.has(type) && key === 'customRatio') {
     return state.aspect === 'custom';
   }

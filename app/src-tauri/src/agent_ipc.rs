@@ -4,7 +4,8 @@ use shadowencoder_agent_protocol::{
     AGENT_EVENT_NAME, MAX_MESSAGE_BYTES,
 };
 use std::io::{BufRead, BufReader, Read, Write};
-use tauri::Emitter;
+use tauri::{Emitter, Listener};
+use shadowencoder_agent_protocol::{Actor, AgentCommand, PROTOCOL_VERSION};
 
 pub fn start(service: AgentService, app: tauri::AppHandle) -> Result<(), String> {
     std::thread::Builder::new()
@@ -264,6 +265,19 @@ fn serve_connection<S: Read + Write>(
             return Ok(());
         }
     };
+    // The named pipe is an Agent boundary. Never accept GUI-only synchronization requests here.
+    if request.actor != Actor::Agent || request.protocol_version != PROTOCOL_VERSION
+        || request.session_id.trim().is_empty() || request.session_id.len() > 128
+        || request.request_id.trim().is_empty() || request.request_id.len() > 128
+    {
+        return write_response(reader.get_mut(), &AgentResponse::failure(
+            request.request_id, error_code::PERMISSION_DENIED, "请求身份、会话或协议无效",
+        ));
+    }
+    if let AgentCommand::Desktop { action, args, confirm } = &request.command {
+        let response = desktop_action(app, &request, action, args, confirm.as_deref());
+        return write_response(reader.get_mut(), &response);
+    }
     let actor = request.actor.clone();
     let response = service.handle(request);
     if let Some(receipt) = &response.receipt {
@@ -276,6 +290,51 @@ fn serve_connection<S: Read + Write>(
         }
     }
     write_response(reader.get_mut(), &response)
+}
+
+fn desktop_action(
+    app: &tauri::AppHandle, request: &AgentRequest, action: &str, args: &[String], confirm: Option<&str>,
+) -> AgentResponse {
+    use std::sync::{atomic::{AtomicU64, Ordering}, mpsc};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = &request.request_id;
+    let reply = format!("shadowencoder://desktop-reply-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    // The pipe starts before the webview. Retry only a readiness probe, never the command.
+    // Register both responses before probing. Tauri can defer a new listener
+    // registered while the preceding event callback is still being dispatched.
+    let (ack, received) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
+    let listener = app.listen(reply.clone(), move |event| {
+        if event.payload() == "true" {
+            let _ = ack.send(());
+        } else {
+            let _ = tx.send(serde_json::from_str::<serde_json::Value>(event.payload()));
+        }
+    });
+    let probe = serde_json::json!({ "probe": true, "reply": reply });
+    let online = (0..80).any(|_| {
+        app.emit("shadowencoder://desktop-action", &probe).is_ok()
+            && received.recv_timeout(std::time::Duration::from_millis(250)).is_ok()
+    });
+    if !online {
+        app.unlisten(listener);
+        return AgentResponse::failure(id, error_code::INTERNAL_ERROR,
+            "桌面界面尚未就绪，未发送操作。请等待界面加载后重试 desktop status");
+    }
+
+    let event = serde_json::json!({
+        "reply": reply, "action": action, "args": args, "confirm": confirm,
+        "session": request.session_id, "requestId": id, "revision": request.expected_revision,
+    });
+    let sent = app.emit("shadowencoder://desktop-action", event);
+    let result = sent.ok().and_then(|_| rx.recv_timeout(std::time::Duration::from_secs(15)).ok());
+    app.unlisten(listener);
+    match result {
+        Some(Ok(body)) if body["ok"] == true => AgentResponse::success(id, body["result"].clone()),
+        Some(Ok(body)) => AgentResponse::failure(id, body["code"].as_str().unwrap_or(error_code::VALIDATION_ERROR),
+            body["message"].as_str().unwrap_or("桌面命令失败")),
+        _ => AgentResponse::failure(id, error_code::INTERNAL_ERROR, "未收到桌面响应，请先查询状态再决定是否重试"),
+    }
 }
 
 fn write_response<W: Write>(writer: &mut W, response: &AgentResponse) -> Result<(), String> {

@@ -1,10 +1,12 @@
 use serde_json::{json, Map, Value};
 
-pub const PRESET_TYPES: [&str; 11] = [
+pub const PRESET_TYPES: [&str; 13] = [
     "encode",
     "mix",
     "check",
     "alpha",
+    "upscale",
+    "matting",
     "screenshot",
     "segment",
     "gif",
@@ -12,6 +14,19 @@ pub const PRESET_TYPES: [&str; 11] = [
     "sequence",
     "backup",
     "workflow",
+];
+
+const ALPHA_FIELDS: &[&str] = &[
+    "fpsOriginal", "fps", "direction", "composeLayout", "composeEncoding", "decomposeMode",
+    "decomposeLayout", "decomposeBackground", "decomposeSplitAudio", "decomposeStackAudio",
+    "decomposeRange", "decomposeEncoding", "decomposeMaskEncoding",
+];
+const UPSCALE_FIELDS: &[&str] = &["imageModel", "videoModel", "imageScale", "videoScale", "autoText",
+    "kandinskyCreativity", "seedColor", "seedInputNoise", "seedLatentNoise", "hypirPrompt"];
+const MATTING_FIELDS: &[&str] = &[
+    "modelId", "device", "adapterId", "downsampleChoice", "temporal", "imageSaveMask",
+    "videoMode", "transparentEncoding", "opaqueEncoding", "maskEncoding", "stackLayout",
+    "background", "splitAudio", "stackAudio", "stackRange",
 ];
 
 const OUTPUT_FIELDS: [&str; 4] = [
@@ -80,7 +95,8 @@ const BACKUP_SCALAR_FIELDS: [&str; 16] = [
     "outputDirectory",
 ];
 
-const BOOLEAN_FIELDS: [&str; 17] = [
+const BOOLEAN_FIELDS: [&str; 20] = [
+    "autoText", "temporal", "imageSaveMask",
     "keepRes",
     "loudnorm",
     "audioOnly",
@@ -100,8 +116,13 @@ const BOOLEAN_FIELDS: [&str; 17] = [
     "denoiseEnabled",
 ];
 
-const INTEGER_FIELDS: [&str; 20] = [
-    "cropX", "cropY", "cropWidth", "cropHeight",
+const INTEGER_FIELDS: [&str; 24] = [
+    "kandinskyCreativity",
+    "imageScale", "videoScale", "adapterId",
+    "cropX",
+    "cropY",
+    "cropWidth",
+    "cropHeight",
     "scaleW",
     "scaleH",
     "scaleEdge",
@@ -120,8 +141,10 @@ const INTEGER_FIELDS: [&str; 20] = [
     "targetFileSizeMb",
 ];
 
-const NUMBER_FIELDS: [&str; 15] = [
-    "startSeconds", "endSeconds",
+const NUMBER_FIELDS: [&str; 17] = [
+    "seedInputNoise", "seedLatentNoise",
+    "startSeconds",
+    "endSeconds",
     "crf",
     "unsharp",
     "denoise",
@@ -268,13 +291,22 @@ pub fn validate_scalar_field(preset_type: &str, field: &str, value: &Value) -> R
 fn range_fields(preset_type: &str) -> &'static [&'static str] {
     match preset_type {
         "screenshot" => &["startSeconds", "cropX", "cropY", "cropWidth", "cropHeight"],
-        "gif" | "webp" | "segment" | "sequence" => &["startSeconds", "endSeconds", "cropX", "cropY", "cropWidth", "cropHeight"],
+        "gif" | "webp" | "segment" | "sequence" => &[
+            "startSeconds",
+            "endSeconds",
+            "cropX",
+            "cropY",
+            "cropWidth",
+            "cropHeight",
+        ],
         _ => &[],
     }
 }
 
 fn field_allowed(preset_type: &str, field: &str) -> bool {
-    if range_fields(preset_type).contains(&field) { return true; }
+    if range_fields(preset_type).contains(&field) {
+        return true;
+    }
     let output = OUTPUT_FIELDS.contains(&field);
     match preset_type {
         "encode" => ENCODE_FIELDS.contains(&field) || field == "outputDirectory",
@@ -288,7 +320,9 @@ fn field_allowed(preset_type: &str, field: &str) -> bool {
             field,
             "refEncPresetId" | "fpsTol" | "recursive" | "blackDetect"
         ),
-        "alpha" => matches!(field, "fpsOriginal" | "fps") || output,
+        "alpha" => ALPHA_FIELDS.contains(&field) || output,
+        "upscale" => UPSCALE_FIELDS.contains(&field) || output,
+        "matting" => MATTING_FIELDS.contains(&field) || output,
         "screenshot" => {
             matches!(
                 field,
@@ -298,7 +332,7 @@ fn field_allowed(preset_type: &str, field: &str) -> bool {
         "segment" => {
             matches!(
                 field,
-                "aspect" | "customRatio" | "w" | "h" | "fixedDur" | "fixedVal" | "clipPresetId"
+                "aspect" | "customRatio" | "w" | "h" | "fixedDur" | "fixedVal" | "fps" | "clipPresetId"
             ) || output
         }
         "gif" => {
@@ -350,6 +384,9 @@ fn field_allowed(preset_type: &str, field: &str) -> bool {
 
 fn integer_range(field: &str) -> Option<(i64, i64)> {
     match field {
+        "imageScale" | "videoScale" => Some((1, 4)),
+        "kandinskyCreativity" => Some((0, 8)),
+        "adapterId" => Some((-1, 65535)),
         "cropX" | "cropY" => Some((0, 65535)),
         "cropWidth" | "cropHeight" => Some((1, 65535)),
         "scaleW" | "scaleH" => Some((0, 8192)),
@@ -382,7 +419,7 @@ fn number_range(field: &str) -> Option<(f64, f64)> {
         "crf" => Some((0.0, 63.0)),
         "unsharp" => Some((0.0, 1.5)),
         "denoise" => Some((0.0, 10.0)),
-        "deblock" => Some((0.0, 1.0)),
+        "deblock" | "seedInputNoise" | "seedLatentNoise" => Some((0.0, 1.0)),
         "fps" => Some((0.0, 240.0)),
         "lnI" => Some((-70.0, -5.0)),
         "lnTp" => Some((-9.0, 0.0)),
@@ -408,6 +445,7 @@ fn validate_number_range(field: &str, value: f64) -> Result<(), String> {
 
 fn allowed_values(field: &str) -> Option<&'static [&'static str]> {
     match field {
+        "seedColor" => Some(&["lab", "wavelet", "wavelet_adaptive", "hsv", "adain", "none"]),
         "container" => Some(&CONTAINERS),
         "outputKind" => Some(&["video", "audio"]),
         "videoCodec" => Some(&VIDEO_CODECS),
@@ -417,6 +455,16 @@ fn allowed_values(field: &str) -> Option<&'static [&'static str]> {
         "outputMode" => Some(&["source", "rename", "subdir", "fixed", "fixedRename"]),
         "aspect" => Some(&["free", "1:1", "4:3", "16:9", "9:16", "match", "custom"]),
         "gifCompression" => Some(&["optimized", "compact", "aggressive"]),
+        "direction" => Some(&["compose", "decompose"]),
+        "composeLayout" | "decomposeLayout" | "stackLayout" => Some(&["alpha_top","rgb_top","alpha_left","rgb_left"]),
+        "decomposeMode" => Some(&["split", "stack"]),
+        "videoMode" => Some(&["transparent", "split", "stack"]),
+        "decomposeBackground" | "background" => Some(&["black", "white", "original"]),
+        "decomposeSplitAudio" | "splitAudio" => Some(&["rgb", "both", "mute"]),
+        "decomposeStackAudio" | "stackAudio" => Some(&["keep", "mute"]),
+        "decomposeRange" | "stackRange" => Some(&["tv","pc"]),
+        "device" => Some(&["auto","directml","cpu"]),
+        "downsampleChoice" => Some(&["auto","0.25","0.375","0.5","1"]),
         "imageFormat" => Some(&["jpg", "png", "webp", "tiff", "bmp"]),
         "operation" => Some(&["copy", "move"]),
         "destinationNameMode" | "renameMode" => Some(&["original", "template"]),
@@ -507,10 +555,9 @@ pub fn schema_show(preset_type: &str) -> Option<Value> {
             .chain(OUTPUT_FIELDS)
             .collect(),
         "check" => vec!["refEncPresetId", "fpsTol", "recursive", "blackDetect"],
-        "alpha" => ["fpsOriginal", "fps"]
-            .into_iter()
-            .chain(OUTPUT_FIELDS)
-            .collect(),
+        "alpha" => ALPHA_FIELDS.iter().copied().chain(OUTPUT_FIELDS).collect(),
+        "upscale" => UPSCALE_FIELDS.iter().copied().chain(OUTPUT_FIELDS).collect(),
+        "matting" => MATTING_FIELDS.iter().copied().chain(OUTPUT_FIELDS).collect(),
         "screenshot" => [
             "aspect",
             "customRatio",
@@ -530,6 +577,7 @@ pub fn schema_show(preset_type: &str) -> Option<Value> {
             "h",
             "fixedDur",
             "fixedVal",
+            "fps",
             "clipPresetId",
         ]
         .into_iter()
@@ -602,7 +650,7 @@ pub fn schema_show(preset_type: &str) -> Option<Value> {
         "fieldDefinitions": field_definitions,
         "listFields": list_fields,
         "workflowNodeKinds": if preset_type == "workflow" {
-            json!(["backup", "transcode", "mix", "check", "filter", "long_edge", "frame_rate", "list_index", "reverse_index", "count", "math", "compare", "boolean", "gate", "output", "material", "script", "outputOverride"])
+            json!(["backup", "transcode", "mix", "check", "screenshot", "segment", "sequence", "gif", "webp", "alpha", "upscale", "matting", "filter", "long_edge", "frame_rate", "list_index", "reverse_index", "count", "math", "compare", "boolean", "gate", "output", "material", "script", "outputOverride"])
         } else {
             json!([])
         },
@@ -703,6 +751,20 @@ mod tests {
                 validate_scalar_field("encode", field, &json!(0)).is_err(),
                 "{field} should reject numeric booleans"
             );
+        }
+    }
+
+    #[test]
+    fn upscale_controls_match_native_ranges() {
+        for (key, valid, invalid) in [
+            ("kandinskyCreativity", json!(8), json!(9)),
+            ("seedColor", json!("wavelet_adaptive"), json!("rgb")),
+            ("seedInputNoise", json!(0.35), json!(-0.01)),
+            ("seedLatentNoise", json!(0.0), json!(1.01)),
+            ("hypirPrompt", json!("细节"), json!(true)),
+        ] {
+            assert!(validate_scalar_field("upscale", key, &valid).is_ok());
+            assert!(validate_scalar_field("upscale", key, &invalid).is_err());
         }
     }
 
