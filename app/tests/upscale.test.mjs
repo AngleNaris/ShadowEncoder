@@ -127,7 +127,8 @@ test('KFL 2.0.0 交互与视觉回归契约：弹窗语义、MIN-7 溢出分层�
     readFile(new URL('../src/styles/theme.css', import.meta.url), 'utf8'),
   ]);
 
-  assert.match(app, /const FALLBACK_APP_VERSION = "2\.2\.9";/);
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(app.match(/const FALLBACK_APP_VERSION = "([^"]+)";/)?.[1], pkg.version);
   assert.match(app, /className=\{`se-dialog se-settings-dialog[\s\S]*data-page=\{page\}[\s\S]*role="dialog"[\s\S]*aria-modal="true"/);
   assert.match(app, /className="se-dialog se-update-dialog"[\s\S]*role="dialog"[\s\S]*aria-modal="true"/);
   assert.match(presets, /data-kfl-overflow="true"/);
