@@ -8,7 +8,10 @@ mod ai;
 mod matting;
 #[cfg(target_os = "linux")]
 mod mpv_gpu;
+#[cfg(not(target_os = "macos"))]
 mod mpv_player;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(target_os = "windows")]
 mod mpv_windows;
 #[cfg(windows)]
@@ -67,16 +70,48 @@ fn resolve_media_program(program: &str) -> PathBuf {
             "ffprobe" => (&FFPROBE, "SHADOW_RUNTIME_FFPROBE"),
             _ => return program.into(),
         };
-        cache.get_or_init(|| find_windows_media_tool(program, variable)).clone()
+        return cache.get_or_init(|| find_windows_media_tool(program, variable)).clone();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    if matches!(program, "ffmpeg" | "ffprobe") {
+        let variable = if program == "ffmpeg" { "SHADOW_RUNTIME_FFMPEG" } else { "SHADOW_RUNTIME_FFPROBE" };
+        if let Some(path) = std::env::var_os(variable).map(PathBuf::from) {
+            if path.is_absolute() && path.is_file() {
+                return path;
+            }
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                #[cfg(target_os = "windows")]
+                let bundled = dir.join(format!("{program}.exe"));
+                #[cfg(target_os = "macos")]
+                let bundled = dir.join("../Resources/media").join(program);
+                if bundled.is_file() {
+                    return bundled;
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if matches!(program, "ffmpeg" | "ffprobe") {
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            let path = Path::new(dir).join(program);
+            if path.is_file() {
+                return path;
+            }
+        }
+    }
     PathBuf::from(program)
 }
 
 fn media_command(program: &str) -> Command {
-    let mut command = Command::new(resolve_media_program(program));
+    let command = Command::new(resolve_media_program(program));
     #[cfg(target_os = "windows")]
-    command.creation_flags(CREATE_NO_WINDOW);
+    let command = {
+        let mut command = command;
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    };
     command
 }
 
@@ -2712,9 +2747,9 @@ fn transcode_blocking(
         // ── 音频参数 ──
         let mut output_args = if let Some(plan) = &preprocessing {
             workflow_script::input_args(&paths, plan, &vf_str, !no_audio)?
-        } else {
-            vec!["-y".into(), "-i".into(), p.clone()]
-        };
+        } else { vec!["-y".into(), "-i".into(), p.clone()] };
+        #[cfg(target_os = "macos")]
+        let quality_start = output_args.len();
         output_args.extend(quality.iter().cloned());
         if preprocessing.is_none() && !vf_str.is_empty() {
             output_args.push("-vf".into());
@@ -2829,19 +2864,43 @@ fn transcode_blocking(
             }
         } else {
             output_args.push(out.clone());
-            if let Err(error) = run_with_progress_source(
-                &output_args,
-                dur,
-                &window,
-                "转码",
-                Some(p),
-                ProgressContext {
-                    file_index,
-                    file_count: files.len(),
-                    phase_index: 0,
-                    phase_count: 1,
-                },
-            ).and_then(|_| destination.finish()) {
+            let run = |args: &[String]| run_with_progress_source(
+                args, dur, &window, "转码", Some(p),
+                ProgressContext { file_index, file_count: files.len(), phase_index: 0, phase_count: 1 },
+            );
+            #[cfg(target_os = "macos")]
+            let result = if std::env::var_os("SHADOWENCODER_VIDEOTOOLBOX").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+                && is_bitrate && !two_pass && !audio_only && preprocessing.is_none()
+                && (video_profile.is_empty()
+                    || matches!((vc, video_profile.as_str()), ("libx264", "high") | ("libx265", "main")))
+                && video_level.is_empty() && tune_value.is_none()
+                && matches!(pixel_format.as_str(), "" | "yuv420p")
+            {
+                if let Some(hw) = macos::hardware_encoder(vc) {
+                    let mut args = output_args.clone();
+                    args.splice(quality_start..quality_start + quality.len(), [
+                        "-c:v".into(), hw.into(), "-allow_sw".into(), "0".into(),
+                        "-pix_fmt".into(), "yuv420p".into(),
+                        "-b:v".into(), format!("{}k", eff_bitrate.max(1)),
+                    ]);
+                    if !video_profile.is_empty() {
+                        args.splice(quality_start + 2..quality_start + 2,
+                            ["-profile:v".into(), video_profile.clone()]);
+                    }
+                    let result = run(&args);
+                    if result.is_err() && !cancelled.load(Ordering::Relaxed) {
+                        emit_log(&window, "VideoToolbox 编码失败，重试软件编码");
+                        run(&output_args)
+                    } else { result }
+                } else {
+                    emit_log(&window, "VideoToolbox 不可用，使用软件编码");
+                    run(&output_args)
+                }
+            } else { run(&output_args) };
+            #[cfg(not(target_os = "macos"))]
+            let result = run(&output_args);
+            if let Err(error) = result.and_then(|_| destination.finish()) {
                 if cancelled.load(Ordering::Relaxed) {
                     batch_cancelled = true;
                     break 'files;
@@ -3392,21 +3451,25 @@ struct DitBackupSummary {
 }
 
 fn normalized_path_text(path: &Path) -> String {
-    let value = path.to_string_lossy().replace('/', "\\");
-    if cfg!(windows) {
-        value.to_lowercase()
-    } else {
-        value
-    }
+    #[cfg(windows)]
+    return path.to_string_lossy().replace('/', "\\").to_lowercase();
+    #[cfg(not(windows))]
+    return path.to_string_lossy().into_owned();
 }
 
 fn path_is_within(path: &Path, parent: &Path) -> bool {
-    let path = normalized_path_text(path);
-    let mut parent = normalized_path_text(parent);
-    if !parent.ends_with('\\') {
-        parent.push('\\');
-    }
-    path == parent.trim_end_matches('\\') || path.starts_with(&parent)
+    #[cfg(windows)]
+    return Path::new(&normalized_path_text(path)).starts_with(normalized_path_text(parent));
+    #[cfg(not(windows))]
+    return path.starts_with(parent);
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn posix_backslash_is_not_a_path_separator() {
+    let parent = Path::new("/tmp/本地 媒体");
+    assert!(path_is_within(&parent.join("clip.mov"), parent));
+    assert!(!path_is_within(Path::new("/tmp/本地 媒体\\clip.mov"), parent));
 }
 
 fn canonicalize_destination_candidate(path: &Path) -> Result<PathBuf, String> {
@@ -4965,8 +5028,8 @@ fn open_path(path: String) -> Result<(), String> {
     };
     #[cfg(target_os = "macos")]
     let mut command = {
-        let mut command = Command::new("open");
-        command.arg(&path);
+        let mut command = Command::new("/usr/bin/open");
+        command.arg("--").arg(&path);
         command
     };
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -5019,7 +5082,7 @@ fn open_url(url: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let mut command = media_command("explorer");
     #[cfg(target_os = "macos")]
-    let mut command = Command::new("open");
+    let mut command = Command::new("/usr/bin/open");
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut command = Command::new("xdg-open");
     command
@@ -5053,8 +5116,8 @@ fn open_output_directory(path: String) -> Result<(), String> {
     };
     #[cfg(target_os = "macos")]
     let mut command = {
-        let mut command = Command::new("open");
-        command.arg(&directory);
+        let mut command = Command::new("/usr/bin/open");
+        command.arg("--").arg(&directory);
         command
     };
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -6550,6 +6613,7 @@ fn agent_request(
     response
 }
 
+#[cfg(not(target_os = "macos"))]
 fn probe_media_tool_major_9(dir: &Path, name: &str) -> bool {
     media_tool_major(&dir.join(format!("{name}.exe")), name) == Some(9)
 }
@@ -6597,18 +6661,17 @@ fn probe_libmpv_loadable(dir: &Path) -> bool {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn probe_libmpv_loadable(_dir: &Path) -> bool {
     true
 }
 
 fn resolve_shadow_standard_data_dir() -> Option<PathBuf> {
-    let appdata = std::env::var_os("APPDATA")?;
-    Some(
-        PathBuf::from(appdata)
-            .join("THE SHADOW")
-            .join("ShadowEncoder"),
-    )
+    #[cfg(target_os = "macos")]
+    let appdata = PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support");
+    #[cfg(not(target_os = "macos"))]
+    let appdata = PathBuf::from(std::env::var_os("APPDATA")?);
+    Some(appdata.join("THE SHADOW").join("ShadowEncoder"))
 }
 
 fn handle_shadow_probe_cli() -> Option<i32> {
@@ -6634,38 +6697,43 @@ fn handle_shadow_probe_cli() -> Option<i32> {
         return Some(0);
     }
 
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."));
+    #[cfg(target_os = "macos")]
+    return Some(macos::self_test(version));
 
-    let custom_protocol_ok = cfg!(feature = "custom-protocol");
-    let ffmpeg_ok = probe_media_tool_major_9(&exe_dir, "ffmpeg");
-    let ffprobe_ok = probe_media_tool_major_9(&exe_dir, "ffprobe");
-    let cli_ok = exe_dir.join("shadowencoder-cli.exe").is_file();
-    let libmpv_ok = probe_libmpv_loadable(&exe_dir);
-    let data_dir_ok = resolve_shadow_standard_data_dir()
-        .map(|d| std::fs::create_dir_all(&d).is_ok())
-        .unwrap_or(true);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."));
 
-    let all_ok =
-        custom_protocol_ok && ffmpeg_ok && ffprobe_ok && cli_ok && libmpv_ok && data_dir_ok;
-    let payload = serde_json::json!({
-        "schemaVersion": 1,
-        "productId": "shadowencoder",
-        "version": version,
-        "ok": all_ok,
-        "checks": [
-            { "id": "custom-protocol", "ok": custom_protocol_ok },
-            { "id": "ffmpeg", "ok": ffmpeg_ok },
-            { "id": "ffprobe", "ok": ffprobe_ok },
-            { "id": "cli", "ok": cli_ok },
-            { "id": "libmpv", "ok": libmpv_ok },
-            { "id": "data-dir", "ok": data_dir_ok }
-        ]
-    });
-    println!("{payload}");
-    Some(if all_ok { 0 } else { 1 })
+        let custom_protocol_ok = cfg!(feature = "custom-protocol");
+        let ffmpeg_ok = probe_media_tool_major_9(&exe_dir, "ffmpeg");
+        let ffprobe_ok = probe_media_tool_major_9(&exe_dir, "ffprobe");
+        let cli_ok = exe_dir.join("shadowencoder-cli.exe").is_file();
+        let libmpv_ok = probe_libmpv_loadable(&exe_dir);
+        let data_dir_ok = resolve_shadow_standard_data_dir()
+            .map(|d| std::fs::create_dir_all(&d).is_ok())
+            .unwrap_or(true);
+
+        let all_ok = custom_protocol_ok && ffmpeg_ok && ffprobe_ok && cli_ok && libmpv_ok && data_dir_ok;
+        let payload = serde_json::json!({
+            "schemaVersion": 1,
+            "productId": "shadowencoder",
+            "version": version,
+            "ok": all_ok,
+            "checks": [
+                { "id": "custom-protocol", "ok": custom_protocol_ok },
+                { "id": "ffmpeg", "ok": ffmpeg_ok },
+                { "id": "ffprobe", "ok": ffprobe_ok },
+                { "id": "cli", "ok": cli_ok },
+                { "id": "libmpv", "ok": libmpv_ok },
+                { "id": "data-dir", "ok": data_dir_ok }
+            ]
+        });
+        println!("{payload}");
+        Some(if all_ok { 0 } else { 1 })
+    }
 }
 
 fn main() {
@@ -6681,14 +6749,18 @@ fn main() {
         return;
     }
 
-    tauri::Builder::default()
-        .manage(mpv_player::MpvState::default())
+    let builder = tauri::Builder::default();
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.manage(mpv_player::MpvState::default());
+    builder
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 let _ = cancel_window_tasks(window.clone());
             }
         })
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            macos::set_dock_icon()?;
             let app_data_dir = if std::env::var("SHADOW_MANAGED_PRODUCT_ID").ok().as_deref()
                 == Some("shadowencoder")
             {
@@ -6784,17 +6856,29 @@ fn main() {
             update_check,
             cancel_ffmpeg,
             agent_request,
+            #[cfg(not(target_os = "macos"))]
             mpv_player::player_init,
+            #[cfg(not(target_os = "macos"))]
             mpv_player::player_destroy,
+            #[cfg(not(target_os = "macos"))]
             mpv_player::player_load,
+            #[cfg(not(target_os = "macos"))]
             mpv_player::player_play,
+            #[cfg(not(target_os = "macos"))]
             mpv_player::player_pause,
+            #[cfg(not(target_os = "macos"))]
             mpv_player::player_toggle,
+            #[cfg(not(target_os = "macos"))]
             mpv_player::player_seek,
+            #[cfg(not(target_os = "macos"))]
             mpv_player::player_step,
+            #[cfg(not(target_os = "macos"))]
             mpv_player::player_set_volume,
+            #[cfg(not(target_os = "macos"))]
             mpv_player::player_status,
+            #[cfg(not(target_os = "macos"))]
             mpv_player::player_frame,
+            #[cfg(not(target_os = "macos"))]
             mpv_player::player_set_surface,
         ])
         .run(tauri::generate_context!())
