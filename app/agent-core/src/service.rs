@@ -1145,6 +1145,51 @@ fn replace_preset_type(
     }))
 }
 
+// Keep the original steps. Only manual, linear flows with no active branch
+// can be represented without inventing a condition or a failure policy.
+fn restore_linear_graph(params: &mut Value) {
+    if params.get("graph").is_some() || params.pointer("/trigger/kind") != Some(&json!("manual")) {
+        return;
+    }
+    let Some(steps) = params.get("steps").and_then(Value::as_array) else { return };
+    let mut nodes = Vec::new();
+    for step in steps {
+        match step["type"].as_str() {
+            Some("condition") if step["thenSteps"] == json!([]) && step["elseSteps"] == json!([]) => continue,
+            Some("action") if step["failureMode"] == "stop" => nodes.push(step.clone()),
+            _ => return,
+        }
+    }
+    if nodes.is_empty() { return; }
+    nodes.push(json!({"id":"legacy-output","type":"output","output":{"mode":"collect","directory":"","writeLog":false}}));
+    let mut edges = Vec::new();
+    let mut previous = json!(WORKFLOW_START_ID);
+    for (i, node) in nodes.iter_mut().enumerate() {
+        node["position"] = json!({"x":280*(i+1),"y":68});
+        edges.push(json!({"id":format!("legacy-{i}"),"source":previous,"sourcePort":"media",
+            "target":node["id"],"targetPort":"media"}));
+        previous = node["id"].clone();
+    }
+    let candidate = json!({"graph":{"nodes":nodes,"edges":edges,"startPosition":{"x":0,"y":68}}});
+    if validate_workflow_graph_structure(&candidate, true).is_ok() {
+        params["graph"] = candidate["graph"].clone();
+    }
+}
+
+fn remap_preset_links(value: &mut Value, ids: &BTreeMap<String, String>) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(|v| remap_preset_links(v, ids)),
+        Value::Object(fields) => for (key, field) in fields {
+            if matches!(key.as_str(), "presetId" | "backupPresetId" | "clipPresetId" | "refEncPresetId") {
+                if let Some(id) = field.as_str().and_then(|old| ids.get(old)) { *field = json!(id); }
+            } else {
+                remap_preset_links(field, ids);
+            }
+        },
+        _ => {}
+    }
+}
+
 fn merge_legacy_presets(state: &mut StoredState, incoming: BTreeMap<String, Vec<PresetSnapshot>>) {
     let mut used: HashSet<_> = state.presets.values().chain(incoming.values())
         .flatten().map(|p| p.id.clone()).collect();
@@ -1152,17 +1197,11 @@ fn merge_legacy_presets(state: &mut StoredState, incoming: BTreeMap<String, Vec<
     // Actions must be merged before their workflows, including when both profiles
     // contain the same workflow but refer to different versions of its inputs.
     let mut items: Vec<_> = incoming.into_values().flatten().collect();
-    items.sort_by_key(|p| p.preset_type == "workflow");
+    items.sort_by_key(|p| match p.preset_type.as_str() {
+        "encode" => 0, "workflow" => 2, _ => 1,
+    });
     for mut preset in items {
-        if preset.preset_type == "workflow" {
-            if let Some(nodes) = preset.params.pointer_mut("/graph/nodes").and_then(Value::as_array_mut) {
-                for node in nodes {
-                    if let Some(id) = node.get("presetId").and_then(Value::as_str).and_then(|key| remap.get(key)) {
-                        node["presetId"] = json!(id);
-                    }
-                }
-            }
-        }
+        if !remap.is_empty() { remap_preset_links(&mut preset.params, &remap); }
         if let Ok((_, current)) = find_preset(state, &preset.id) {
             if current == &preset { continue; }
             let mut replacement = format!("{}-legacy", preset.id);
@@ -1172,6 +1211,9 @@ fn merge_legacy_presets(state: &mut StoredState, incoming: BTreeMap<String, Vec<
         }
         state.presets.entry(preset.preset_type.clone()).or_default().push(preset);
         state.preset_revision += 1;
+    }
+    for workflow in state.presets.get_mut("workflow").into_iter().flatten() {
+        restore_linear_graph(&mut workflow.params);
     }
     if state.presets.values().any(|list| !list.is_empty()) { state.preset_migrated = true; }
 }
@@ -4556,6 +4598,24 @@ mod tests {
 #[cfg(test)]
 mod migration_tests {
     use super::*;
+
+    #[test]
+    fn linear_manual_flow_retains_steps_and_pinned_revision() {
+        let mut params = json!({"trigger":{"kind":"manual"},"steps":[
+            {"type":"condition","thenSteps":[],"elseSteps":[]},
+            {"id":"first","type":"action","kind":"backup","presetId":"b","presetRevision":1,"failureMode":"stop"},
+            {"id":"next","type":"action","kind":"transcode","presetId":"e","presetRevision":28,"failureMode":"stop"}
+        ]});
+        let original = params.clone();
+        restore_linear_graph(&mut params);
+        assert!(validate_workflow_graph_structure(&params, true).is_ok());
+        assert_eq!(params["steps"], original["steps"]);
+        assert_eq!(params["graph"]["nodes"][1]["presetRevision"], 28);
+        let mut branching = original;
+        branching["steps"][0]["thenSteps"] = json!([{"type":"action"}]);
+        restore_linear_graph(&mut branching);
+        assert!(branching.get("graph").is_none());
+    }
 
     #[test]
     fn preserve_ids_conflicts_and_workflow_references() {
