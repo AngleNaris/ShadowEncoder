@@ -133,7 +133,7 @@ function legacyEncodePreset(item: Record<string, unknown>) {
     throw new Error('旧版转码预设的编码参数无效');
   }
   return {
-    name, type: 'encode',
+    id, name, type: 'encode',
     params: {
       ...params, outputKind: 'video', noAudio: audioOnly === true,
       scaleMode: edge > 0 ? 'longEdge' : 'original', scaleEdge: edge, keepRes: edge <= 0,
@@ -142,7 +142,7 @@ function legacyEncodePreset(item: Record<string, unknown>) {
   };
 }
 
-export function parsePresetImport(text: string, type: PresetType): Preset[] {
+export function parsePresetImport(text: string, type: PresetType, existing: Preset[] = []): Preset[] {
   let data;
   try {
     data = JSON.parse(text.replace(/^\uFEFF/, ''));
@@ -156,13 +156,26 @@ export function parsePresetImport(text: string, type: PresetType): Preset[] {
   const list = legacy ? [...data.defaults, ...data.custom] : Array.isArray(data) ? data : data?.presets;
   if (!Array.isArray(list)) throw new Error('无法识别此预设文件格式');
   if (!list.length) throw new Error('文件中没有预设');
-  return list.map((item, index) => {
+  const ids = new Map(existing.map(p => [p.id, p]));
+  return list.flatMap((item, index) => {
     const entry = legacy && item ? legacyEncodePreset(item) : item;
     if (entry?.type && entry.type !== type) throw new Error(`第 ${index + 1} 条预设类型不匹配`);
     if (!entry?.params || typeof entry.params !== 'object' || Array.isArray(entry.params)) {
       throw new Error(`第 ${index + 1} 条预设参数无效`);
     }
     const name = String(entry.name ?? '').trim() || '导入预设';
-    return { id: createPresetId(), name, type, params: entry.params, revision: 1 };
+    let id = String(entry.id ?? '').trim() || createPresetId();
+    const revision = Math.max(1, Math.trunc(Number(entry.revision) || 1));
+    // 1.0 custom entries sometimes reused a default ID and had no workflow references.
+    if (legacy && ids.has(id) && !existing.some(p => p.id === id)) id = createPresetId();
+    const prior = ids.get(id);
+    if (prior) {
+      if (prior.type === type && prior.name === name && (prior.revision ?? 1) === revision
+          && JSON.stringify(prior.params) === JSON.stringify(entry.params)) return [];
+      throw new Error('预设 ID 与已有内容冲突，未导入。请先备份并核对同 ID 的预设。');
+    }
+    const preset = { id, name, type, params: entry.params, revision };
+    ids.set(id, preset);
+    return [preset];
   });
 }

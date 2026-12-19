@@ -34,12 +34,15 @@ test('导入 1.0 编码预设时保留视频，前三条静音，数值字段转
   assert.equal(parsePresetImport(JSON.stringify(legacy), 'encode').at(-1).name, '自定义');
 });
 
-test('当前导出格式和数组均可导入，重复导入会获得新 ID', () => {
-  const presets = [{ name: '编码', type: 'encode', id: 'original', params: { crf: 20 } }];
+test('当前导出格式和数组均可导入，保留 ID 和修订号并拒绝冲突', () => {
+  const presets = [{ name: '编码', type: 'encode', id: 'original', revision: 7, params: { crf: 20 } }];
   const [a] = parsePresetImport('\uFEFF' + JSON.stringify({ type: 'encode', presets }), 'encode');
   const [b] = parsePresetImport(JSON.stringify(presets), 'encode');
-  assert.notEqual(a.id, 'original');
-  assert.notEqual(a.id, b.id);
+  assert.equal(a.id, 'original');
+  assert.equal(a.id, b.id);
+  assert.equal(a.revision, 7);
+  assert.deepEqual(parsePresetImport(JSON.stringify(presets), 'encode', [a]), []);
+  assert.throws(() => parsePresetImport(JSON.stringify(presets), 'encode', [{ ...a, name: '不同' }]), /冲突/);
   assert.deepEqual(a.params, presets[0].params);
   assert.deepEqual(b.params, a.params);
 });

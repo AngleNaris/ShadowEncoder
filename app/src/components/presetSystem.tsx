@@ -511,9 +511,9 @@ export function usePresets(type: PresetType) {
         revision: (preset.revision ?? 1) + 1,
       }
       : preset)));
-  // 合并导入的预设：强制 type 为当前类型，并重新生成 id 避免与现有冲突
+  // 合并导入的预设：保留工作流引用，遇到同 ID 异内容时中止整批导入
   const mergePresets = (text: string) => {
-    const imported = parsePresetImport(text, type);
+    const imported = parsePresetImport(text, type, Object.values(store.presets).flat());
     setPresets((prev) => [...prev, ...imported]);
   };
   const exportAll = async () => {

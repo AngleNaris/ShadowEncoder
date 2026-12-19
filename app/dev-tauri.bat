@@ -54,7 +54,7 @@ if not exist "%MPV_ARCH_DIR%\libmpv-2.dll" (
 )
 
 pushd "%APP_DIR%"
-npm run tauri dev
+npm run tauri dev -- --config src-tauri/tauri.dev.conf.json
 set "EXIT_CODE=%ERRORLEVEL%"
 popd
 endlocal & exit /b %EXIT_CODE%

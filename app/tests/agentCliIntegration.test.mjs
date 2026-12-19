@@ -92,6 +92,6 @@ test('CLI 能力目录逐一对应桌面处理器，所有功能均能导出导�
     const params = { imageScale: 4, videoScale: 2, startSeconds: 2, temporal: false, graph: { nodes: [] } };
     const [imported] = parsePresetImport(JSON.stringify({ type, presets: [{ id: 'x', type, params, name: '样例' }] }), type);
     assert.deepEqual(imported.params, params);
-    assert.notEqual(imported.id, 'x');
+    assert.equal(imported.id, 'x');
   }
 });

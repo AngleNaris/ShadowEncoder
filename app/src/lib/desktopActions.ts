@@ -174,7 +174,7 @@ export function useDesktopActions(current: PresetType, switchTo: (type: PresetTy
         });
         return ok;
       }
-      case 'preset import': return append(parsePresetImport(b, type));
+      case 'preset import': return append(parsePresetImport(b, type, Object.values(repo.presets).flat()));
       case 'preset duplicate': return append([{ ...preset!, id: createPresetId(), name: b, revision: 1 }]);
       case 'preset reorder': {
         const next = list.filter(p => p.id !== a);

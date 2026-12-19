@@ -405,7 +405,7 @@ pub fn local_endpoint_name() -> String {
         );
         return format!(
             r"\\.\pipe\shadowencoder-agent-{:016x}",
-            stable_hash(identity.as_bytes())
+            stable_hash(if cfg!(debug_assertions) { format!("{identity}|dev") } else { identity }.as_bytes())
         );
     }
 
@@ -422,7 +422,8 @@ pub fn local_endpoint_name() -> String {
                     .unwrap_or_else(|_| "/tmp".to_string())
             })
         };
-        format!("{base}/com.shadowencoder.app/agent.sock")
+        let suffix = if cfg!(debug_assertions) { ".dev" } else { "" };
+        format!("{base}/com.shadowencoder.app{suffix}/agent.sock")
     }
 }
 

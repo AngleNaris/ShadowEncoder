@@ -260,6 +260,40 @@ impl AgentService {
         })
     }
 
+    /// Import the old profile once. Never replay deleted presets on a later launch.
+    pub fn import_legacy(&self, legacy: &Path, backup_dir: &Path) -> Result<(), String> {
+        if !legacy.is_file() { return Ok(()); }
+        let mut db = self.connection.lock().map_err(|e| e.to_string())?;
+        let done = |db: &Connection| db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_presets_imported')",
+            [], |r| r.get::<_, bool>(0)).map_err(|e| e.to_string());
+        if done(&db)? { return Ok(()); }
+        let src = Connection::open_with_flags(legacy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| e.to_string())?;
+        let folder = backup_dir.join(format!("before-merge-{}-{}", now_ms(), std::process::id()));
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        // VACUUM INTO includes committed WAL pages and refuses to overwrite a backup.
+        for (conn, name) in [(&src, "legacy.db"), (&*db, "current.db")] {
+            conn.execute("VACUUM INTO ?1", [folder.join(name).to_string_lossy().as_ref()])
+                .map_err(|e| format!("备份预设失败：{e}"))?;
+        }
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        if done(&tx)? { return Ok(()); }
+        let old = Connection::open_with_flags(folder.join("legacy.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| e.to_string())?;
+        let raw: String = old.query_row("SELECT state_json FROM agent_state WHERE id=1", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        let value: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let incoming = serde_json::from_value(value["presets"].clone()).map_err(|e| e.to_string())?;
+        let mut state = load_state(&tx).map_err(|e| e.message)?;
+        merge_legacy_presets(&mut state, incoming);
+        save_state(&tx, &state).map_err(|e| e.message)?;
+        tx.execute_batch("CREATE TABLE legacy_presets_imported (completed INTEGER);")
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
     pub fn handle(&self, request: AgentRequest) -> AgentResponse {
         if request.protocol_version != PROTOCOL_VERSION {
             return AgentResponse::failure(
@@ -1109,6 +1143,37 @@ fn replace_preset_type(
         entity_revision: Some(state.preset_revision),
         undo: None,
     }))
+}
+
+fn merge_legacy_presets(state: &mut StoredState, incoming: BTreeMap<String, Vec<PresetSnapshot>>) {
+    let mut used: HashSet<_> = state.presets.values().chain(incoming.values())
+        .flatten().map(|p| p.id.clone()).collect();
+    let mut remap = BTreeMap::new();
+    // Actions must be merged before their workflows, including when both profiles
+    // contain the same workflow but refer to different versions of its inputs.
+    let mut items: Vec<_> = incoming.into_values().flatten().collect();
+    items.sort_by_key(|p| p.preset_type == "workflow");
+    for mut preset in items {
+        if preset.preset_type == "workflow" {
+            if let Some(nodes) = preset.params.pointer_mut("/graph/nodes").and_then(Value::as_array_mut) {
+                for node in nodes {
+                    if let Some(id) = node.get("presetId").and_then(Value::as_str).and_then(|key| remap.get(key)) {
+                        node["presetId"] = json!(id);
+                    }
+                }
+            }
+        }
+        if let Ok((_, current)) = find_preset(state, &preset.id) {
+            if current == &preset { continue; }
+            let mut replacement = format!("{}-legacy", preset.id);
+            while !used.insert(replacement.clone()) { replacement.push('_'); }
+            remap.insert(preset.id.clone(), replacement.clone());
+            preset.id = replacement;
+        }
+        state.presets.entry(preset.preset_type.clone()).or_default().push(preset);
+        state.preset_revision += 1;
+    }
+    if state.presets.values().any(|list| !list.is_empty()) { state.preset_migrated = true; }
 }
 
 fn migrate_presets(
@@ -4485,5 +4550,44 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].label, "组 1");
         assert_eq!(groups[0].paths, vec![path.to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[test]
+    fn preserve_ids_conflicts_and_workflow_references() {
+        let dir = std::env::temp_dir().join(format!("encoder-merge-{}-{}", std::process::id(), now_ms()));
+        let old = dir.join("old.db");
+        let db = AgentService::open(dir.join("prod.db")).unwrap();
+        let prior = AgentService::open(&old).unwrap();
+        for (service, name) in [(&db, "current"), (&prior, "legacy")] {
+            let mut conn = service.connection.lock().unwrap();
+            let tx = conn.transaction().unwrap();
+            let mut state = load_state(&tx).unwrap();
+            state.presets = serde_json::from_value(json!({
+                "encode":[{"id":"a","type":"encode","name":name,"params":{},"revision":3}],
+                "workflow":[{"id":"w","type":"workflow","name":"wf","revision":2,
+                    "params":{"graph":{"nodes":[{"presetId":"a","presetRevision":3}]}}}]
+            })).unwrap();
+            save_state(&tx, &state).unwrap();
+            tx.commit().unwrap();
+        }
+        for _ in 0..2 { db.import_legacy(&old, &dir.join("backup")).unwrap(); }
+        let mut conn = db.connection.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        let state = load_state(&tx).unwrap();
+        assert_eq!(state.presets["encode"].len(), 2);
+        assert_eq!(state.presets["workflow"].len(), 2);
+        for i in 0..2 {
+            let id = &state.presets["encode"][i].id;
+            assert_eq!(state.presets["workflow"][i].params["graph"]["nodes"][0]["presetId"], *id);
+        }
+        assert_eq!(state.presets["encode"][0].id, "a");
+        assert_eq!(std::fs::read_dir(dir.join("backup")).unwrap().count(), 1);
+        drop(tx); drop(conn); drop(db); drop(prior);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
