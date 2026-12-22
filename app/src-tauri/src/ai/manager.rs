@@ -60,7 +60,6 @@ pub async fn model_action(window: tauri::Window, model: String, action: String) 
     let dir = root(&window)?;
     crate::run_blocking(move || {
         if let Some(bundle) = cuda::get(&model) {
-            if !cfg!(debug_assertions) { return Err(cuda::UNAVAILABLE.into()); }
             return bundle.action(&dir, &action, &active.job, |n, total| {
                 progress(&window, &model, n, total)
             });
@@ -92,12 +91,22 @@ pub async fn model_action(window: tauri::Window, model: String, action: String) 
 }
 
 #[tauri::command]
-pub async fn runtime_install(window: tauri::Window) -> Result<()> {
+pub async fn runtime_install(window: tauri::Window, runtime_id: Option<String>) -> Result<()> {
     let active = Active::start(&window)?;
     crate::run_blocking(move || {
         let _active = active;
-        let action = if runtime::runtime_path().is_some() { "repair" } else { "install" };
-        crate::manager_cli(&["runtime", action, "onnx-dml"])?;
+        let id = runtime_id.as_deref().unwrap_or("onnx-dml");
+        let installed = match id {
+            "onnx-dml" => runtime::runtime_path().is_some(),
+            cuda::RUNTIME_ID => crate::runtime_entry(id).is_some_and(|v| v["source"] == "managed" && v["version"] == "1.0.0"),
+            _ => return Err("不支持的运行环境".into()),
+        };
+        let action = if installed { "repair" } else { "install" };
+        crate::manager_cli(&["runtime", action, id]).map_err(|error| {
+            if id == cuda::RUNTIME_ID {
+                format!("请更新 Manager 并刷新官方目录，确认已提供 encoder-cuda 1.0.0。{error}")
+            } else { error }
+        })?;
         Ok(())
     }).await
 }

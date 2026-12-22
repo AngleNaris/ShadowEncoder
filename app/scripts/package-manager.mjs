@@ -126,10 +126,11 @@ try {
     schemaVersion: 1, kind: 'app', distribution: 'manager', id: pkg.name, version, tag: 'v' + version,
     arch: 'x64', platform: 'windows', buildCommit: gitHead, buildDirty: false,
     builtAt: meta.builtAt, preEncrypted: false,
-    releaseNotes: '请先在 Manager 的运行环境安装 FFmpeg 9。新增超分、抠图、透明导出与工作流支持，自动合并旧预设。AI 功能需安装 ONNX Runtime DirectML 1.24.3。五款 CUDA 模型暂未开放。',
+    releaseNotes: '修复新机未下载模型时的环境提示。恢复五款 CUDA 超分模型，在模型管理安装 Encoder CUDA 并按需从上游下载代码和权重。HYPIR 限非商业使用。保留 FFmpeg 9 和 ONNX Runtime DirectML 1.24.3 支持。',
     runtimeDeps: [
       { runtimeId: 'ffmpeg', required: true, minVersion: '9.0.0', purpose: '视频转码与素材探测' },
       { runtimeId: 'onnx-dml', required: false, minVersion: '1.24.3', purpose: '原生 DirectML 超分推理' },
+      { runtimeId: 'encoder-cuda', required: false, minVersion: '1.0.0', purpose: '五款 CUDA 超分模型专用 Python 3.13 与 PyTorch 2.11.0+cu128' },
     ],
     packages: [{ packageId, label, packageVersion, required, unpackedSize, archiveFilename, archiveSha256, parts }],
   };

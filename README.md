@@ -56,7 +56,7 @@ ShadowEncoder 是一个 Windows 桌面应用，把日常做视频时那些零散
 
 ## Windows 图片与视频超分
 
-正式版提供 Real-ESRGAN 2×。Kandinsky、SeedVR2、HYPIR、FlashVSR+、ReCaVSR 暂停下载和运行，已有文件保留。详见[超分说明](docs/modules/upscale.md)。
+2.3.0 提供 Real-ESRGAN 2×。2.3.1 增加 Kandinsky、SeedVR2、HYPIR、FlashVSR+、ReCaVSR，按需从上游下载实现与权重。详见[超分说明](docs/modules/upscale.md)。
 
 在「模型管理」下载 [Real-ESRGAN 2×](https://huggingface.co/SceneWorks/real-esrgan-onnx)（约 64 MiB），或从「超分」页安装。图片与视频共用一份模型。无需 Python、ComfyUI 或单独的 CUDA 环境。旧工作流中的 HYPIR、SeedVR2、ReCaVSR 权重无法直接复用，应用不会删除它们。
 
@@ -112,6 +112,8 @@ shadowencoder-cli help
 
 ## 安装或升级到 v2.3.0
 
+[2.3.1 候选版](docs/releases/v2.3.1.md) 恢复了五款 CUDA 超分模型，需配合 Manager 专用运行时，尚未发布。下文安装说明适用于已发布的 2.3.0。
+
 1. 使用 [THE SHADOW Manager](https://github.com/AngleNaris/shadowsreleases/releases/tag/manager-v0.2.6) 刷新官方目录。Windows x64 正式版仅由 Manager 安装和更新。
 2. 在「运行环境」安装 **FFmpeg 9.0.0** 并选择托管来源。旧绑定若指向 Encoder 2.2.9 的安装目录，请先切换。需要 AI 的用户同时安装 **ONNX Runtime DirectML 1.24.3**。
 3. 在应用页安装或更新 ShadowEncoder，从 Manager 启动。应用内检查更新会读取 Manager 验签后的目录。GitHub Release 的 ZIP 供 Manager 使用。
@@ -120,7 +122,7 @@ shadowencoder-cli help
 
 ## 自己构建
 
-准备 Windows MSVC、Rust、Node、mpv/win/64 开发库、[匹配的 FFmpeg 与 FFprobe](docs/ffmpeg.md)。开发用 app\dev-tauri.bat。干净工作树中在 app 目录执行 npm ci，再在仓库根目录运行 .\scripts\release.ps1。脚本调用 npm run package:manager，自动发现 Manager 安装目录下的 shadow-pack，产物位于 dist-release/v2.3.0/manager。可通过 SHADOW_PACK_EXE 显式指定工具路径。
+准备 Windows MSVC、Rust、Node、mpv/win/64 开发库、[匹配的 FFmpeg 与 FFprobe](docs/ffmpeg.md)。开发用 app\dev-tauri.bat。干净工作树中在 app 目录执行 npm ci，再在仓库根目录运行 .\scripts\release.ps1。脚本调用 npm run package:manager，自动发现 Manager 安装目录下的 shadow-pack，产物位于 dist-release/v2.3.1/manager。可通过 SHADOW_PACK_EXE 显式指定工具路径。
 
 ## 许可
 

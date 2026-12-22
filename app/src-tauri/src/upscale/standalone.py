@@ -5,10 +5,10 @@ from pathlib import Path
 import struct
 import sys
 
-packages, folder, w, h, source, model, minimum, factor = sys.argv[1:]
+packages, folder, w, h, source, model, minimum, factor, shared = sys.argv[1:]
 scale = int(factor)
 options = json.loads(os.environ.pop("SHADOW_IMAGE_OPTIONS", "{}"))
-sys.path[:0] = [source, packages]
+sys.path[:0] = [shared, source, packages]
 weights = Path(folder)
 width, height = int(w), int(h)
 out = sys.stdout.buffer
@@ -17,7 +17,7 @@ sys.stdout = sys.stderr
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "backend:native"
 if model == "recavsr":
     # -S bypasses venv discovery. Point Triton to its own Windows tools.
-    triton = Path(packages) / "triton"
+    triton = Path(source) / "triton"
     os.environ["CUDA_PATH"] = str(triton / "backends/nvidia")
     os.environ["CC"] = str(triton / "runtime/tcc/tcc.exe")
 import torch

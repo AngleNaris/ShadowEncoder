@@ -96,7 +96,7 @@ export function resolveUpscaleModelSelection(
     const kept = candidates.find((item) => item.id === currentId && item.compatible);
     if (kept) return kept.id;
   }
-  const ready = candidates.find((item) => item.compatible && item.installed);
+  const ready = candidates.find((item) => item.compatible && item.runtimeReady !== false && item.installed);
   if (ready) return ready.id;
   const installable = candidates.find((item) => item.compatible);
   if (installable) return installable.id;
@@ -145,10 +145,15 @@ export function evaluateUpscaleTargetReadiness(input: {
     return { ready: false, reason: status?.reason || '请在设置的「模型管理」中安装推理环境' };
   }
 
-  const imageReady = Boolean(selectedImageModel?.compatible && selectedImageModel.installed);
-  const videoReady = Boolean(selectedVideoModel?.compatible && selectedVideoModel.installed);
   const hasImages = targetPaths.some(isImagePath);
   const hasVideos = targetPaths.some(isVideoPath);
+  for (const model of [hasImages && selectedImageModel, hasVideos && selectedVideoModel]) {
+    if (model && model.runtimeReady === false) {
+      return { ready: false, reason: model.reason || '请在模型管理中安装 Encoder CUDA' };
+    }
+  }
+  const imageReady = Boolean(selectedImageModel?.compatible && selectedImageModel.runtimeReady !== false && selectedImageModel.installed);
+  const videoReady = Boolean(selectedVideoModel?.compatible && selectedVideoModel.runtimeReady !== false && selectedVideoModel.installed);
 
   if (hasImages && !imageReady) {
     if (selectedImageModel?.compatible && !selectedImageModel.installed) {

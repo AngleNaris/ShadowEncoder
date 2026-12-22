@@ -5,7 +5,8 @@ import os
 import sys
 import struct
 
-sys.path.insert(0, sys.argv[1])
+# Kandinsky pins its own NumPy ahead of the shared CUDA environment.
+sys.path[:0] = [sys.argv[5], sys.argv[1], sys.argv[9]]
 weights, width, height = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 scale = int(sys.argv[8])
 options = json.loads(os.environ.pop("SHADOW_IMAGE_OPTIONS", "{}"))

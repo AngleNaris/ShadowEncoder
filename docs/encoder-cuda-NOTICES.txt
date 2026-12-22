@@ -1,0 +1,20 @@
+Encoder CUDA 1.0.0 | Windows x64 dependency runtime
+
+See encoder-cuda-1.0.0-packages.txt for exact versions in each import path.
+All components remain under their respective copyright and license terms.
+CPython 3.13.15 and bundled components: see env/LICENSE.txt.
+PyTorch and torchvision: see their .dist-info LICENSE and NOTICE files.
+NVIDIA CUDA libraries, cuDNN and Microsoft runtime components remain subject
+to their respective vendor terms. See https://docs.nvidia.com/cuda/eula/
+and https://developer.nvidia.com/cudnn for NVIDIA terms.
+Other Python distributions: see the LICENSE, NOTICE, licenses and METADATA
+files in their respective .dist-info directories. Installed wheels are
+relocated, installation metadata and script launchers omitted, and RECORD
+updated. The imageio-ffmpeg executable is omitted. Use Manager FFmpeg 9.
+
+No Kandinsky ImageSR, SeedVR2, HYPIR, FlashVSR+ or ReCaVSR implementation,
+prompt tensors, model weights or triton-windows compiler are distributed
+here. User-requested downloads are subject to separate upstream terms.
+HYPIR is limited to noncommercial use and reserves neural network rights.
+Check the applicable permissions before downloading or using the model.
+https://github.com/XPixelGroup/HYPIR/blob/b61d107c6cef38f01a93c7833558869731cfa8c1/LICENSE

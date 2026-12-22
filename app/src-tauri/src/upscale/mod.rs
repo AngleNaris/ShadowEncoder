@@ -23,7 +23,7 @@ pub async fn upscale_status(window: tauri::Window) -> Result<Value> {
         } else {
             None
         };
-        let device = gpu
+        let mut device = gpu
             .map(|v| format!("{v} · DirectML"))
             .unwrap_or_else(|| "CPU".into());
         let text = TEXT.entry(&dir).ready;
@@ -38,7 +38,11 @@ pub async fn upscale_status(window: tauri::Window) -> Result<Value> {
             })
             .to_vec();
         let workers = cuda::entries(&dir);
-        let connected = reason.is_none() || workers.iter().any(|m| m["compatible"] == true);
+        let cuda_ready = workers.iter().any(|m| m["compatible"] == true && m["runtimeReady"] == true);
+        if reason.is_some() && cuda_ready {
+            device = "NVIDIA CUDA".into();
+        }
+        let connected = reason.is_none() || cuda_ready;
         models.extend(workers);
         Ok(json!({
             "gpu": device, "connected": connected, "reason": reason,
@@ -60,7 +64,6 @@ pub async fn upscale_run(
     rect: Vec<f64>,
     window: tauri::Window,
 ) -> Result<String> {
-    if !cfg!(debug_assertions) && model != SR.id { return Err(cuda::UNAVAILABLE.into()); }
     if model != SR.id && cuda::get(&model).is_none() {
         return Err("请选择本地超分模型".into());
     }
@@ -129,27 +132,32 @@ fn destination(
     )?)
 }
 
-fn worker(root: &Path, b: &cuda::Bundle, w: usize, h: usize, scale: usize) -> Result<Command> {
-    let (exe, packages, source) = b.python()?;
+fn worker(root: &Path, scratch: &Path, b: &cuda::Bundle, w: usize, h: usize, scale: usize) -> Result<Command> {
+    let py = b.python()?;
     let script = if b.id == crate::ai::kandinsky::ID {
-        include_str!("kandinsky.py")
+        concat!(include_str!("source.py"), "\n", include_str!("kandinsky.py"))
     } else {
-        include_str!("standalone.py")
+        concat!(include_str!("source.py"), "\n", include_str!("standalone.py"))
     };
-    let mut cmd = Command::new(exe);
-    if b.id != crate::ai::kandinsky::ID {
-        cmd.current_dir(&source);
+    let mut cmd = Command::new(py.exe);
+    cmd.current_dir(scratch);
+    if b.id == "recavsr" {
+        cmd.env("SHADOW_TRITON_FILE", cuda::TRITON.file)
+            .env("SHADOW_TRITON_SHA", cuda::TRITON.sha256.unwrap());
     }
     cmd.creation_flags(0x08000000)
-        .args(["-I", "-S", "-X", "utf8", "-c", script])
-        .arg(packages)
+        .args(["-I", "-B", "-S", "-X", "utf8", "-c", script])
+        .arg(py.packages)
         .arg(b.directory(root))
         .arg(w.to_string())
         .arg(h.to_string())
-        .arg(source)
+        .arg(b.source.file)
         .arg(b.id)
         .arg(b.free.to_string())
         .arg(scale.to_string())
+        .arg(py.shared)
+        .arg(b.source.sha256.unwrap())
+        .env("IMAGEIO_FFMPEG_EXE", crate::resolve_media_program("ffmpeg"))
         .env("CUDA_VISIBLE_DEVICES", b.device(root)?)
         .env("HF_HUB_OFFLINE", "1")
         .env("TRANSFORMERS_OFFLINE", "1")
@@ -220,6 +228,9 @@ fn worker_error(error: String) -> String {
     eprintln!("{error}");
     if error.contains("显存") || error.contains("out of memory") {
         return "可用显存不足，请关闭占用显卡的应用、减小画面尺寸或选择 Real-ESRGAN".into();
+    }
+    if error.contains("ModuleNotFoundError") || error.contains("ImportError") || error.contains("DLL load failed") {
+        return "模型依赖加载失败，请在 Manager 修复 Encoder CUDA 后重启".into();
     }
     "模型未能完成放大，请检查显卡驱动，校验模型并确认已安装对应的运行环境".into()
 }
@@ -292,10 +303,13 @@ fn render(
         })?;
         progress(1, Some(4), &format!("正在使用 {} 放大画面", b.name));
     }
+    // Keep extracted code outside the model library and clean it even on cancellation.
+    let scratch = bundle.map(|_| crate::alpha::Scratch::new(&std::env::temp_dir(), "sr")).transpose()?;
+    let command = |b| worker(root, &scratch.as_ref().unwrap().0, b, w, h, scale);
     if src.image {
         let frame = one_frame(job, input, 0., &src)?;
         let output = if let Some(b) = bundle {
-            let mut cmd = worker(root, b, w, h, scale)?;
+            let mut cmd = command(b)?;
             cmd.env("SHADOW_IMAGE_OPTIONS", options.to_string());
             let mut data = if model == crate::ai::kandinsky::ID {
                 kandinsky_image(job, &mut cmd, &frame, &progress, std::time::Duration::from_secs(180))?
@@ -350,7 +364,7 @@ fn render(
         };
         let mut protection = inference::Protection::new(job, root, auto && bundle.is_some())?;
         let mut video = bundle
-            .map(|b| video_worker(job, input, worker(root, b, w, h, scale)?))
+            .map(|b| video_worker(job, input, command(b)?))
             .transpose()?;
         let mut encoder = tool("ffmpeg")?;
         encoder

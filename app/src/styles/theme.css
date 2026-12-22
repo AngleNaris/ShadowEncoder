@@ -3706,7 +3706,6 @@ html.se-modal-layer-pending .se-dialog-backdrop {
   font-size: 11px;
   line-height: 1;
 }
-.se-upscale-env-ready,
 .se-upscale-env-aside > button.se-icon-btn {
   width: var(--se-upscale-head-box);
   min-width: var(--se-upscale-head-box);
@@ -3720,9 +3719,11 @@ html.se-modal-layer-pending .se-dialog-backdrop {
   flex: none;
 }
 .se-upscale-env-ready {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
   color: var(--success);
-  background: transparent;
-  border: 0;
 }
 .se-upscale-env-ready > svg,
 .se-upscale-env-aside > button.se-icon-btn > svg {

@@ -53,6 +53,46 @@ test('resolveUpscaleModelSelection 尊重用户选择并在不可用时回退已
   assert.equal(resolveUpscaleModelSelection(models, 'video', 'recavsr', true), '');
 });
 
+test('新机已连接 DirectML 时显示环境就绪，权重下载前仍拦截处理', async () => {
+  const tab = await readFile(new URL('../src/components/UpscaleTab.tsx', import.meta.url), 'utf8');
+  const environment = tab.slice(tab.indexOf('title="运行环境"'), tab.indexOf('title="超分模型"'));
+  assert.match(environment, /statusLoading \?[\s\S]*: connected \?[\s\S]*已就绪/);
+  assert.doesNotMatch(environment, /待安装|\.installed/);
+  assert.match(environment, /打开模型管理/);
+
+  const { resolveUpscaleModelSelection, evaluateUpscaleTargetReadiness } = await loadUpscaleModule();
+  const models = ['image', 'video'].map(kind => ({
+    id: 'real_esrgan_x2', label: 'Real-ESRGAN 2×', kind, compatible: true, installed: false,
+  }));
+  const request = {
+    status: { connected: true, gpu: 'RTX 5060 · DirectML', models, textModel: { ready: false } },
+    selectedImageModel: models[0], selectedVideoModel: models[1], targetPaths: ['a.png', 'b.mp4'],
+  };
+  for (const model of models) {
+    assert.equal(resolveUpscaleModelSelection(models, model.kind, '', false), model.id);
+  }
+  assert.match(evaluateUpscaleTargetReadiness(request).reason, /Real-ESRGAN/);
+  models.forEach(model => { model.installed = true; });
+  assert.equal(evaluateUpscaleTargetReadiness(request).ready, true);
+  assert.equal(evaluateUpscaleTargetReadiness({ ...request, autoText: true }).ready, false);
+  request.status.connected = false;
+  assert.equal(evaluateUpscaleTargetReadiness(request).ready, false);
+});
+
+test('缺专用 CUDA 环境可选择和下载模型，禁止执行，且不阻塞 DirectML', async () => {
+  const { resolveUpscaleModelSelection, evaluateUpscaleTargetReadiness } = await loadUpscaleModule();
+  const sr = { id: 'real_esrgan_x2', kind: 'image', compatible: true, installed: true };
+  const cuda = { ...sr, id: 'hypir', runtimeReady: false, reason: '请安装 Encoder CUDA' };
+  const models = [cuda, sr];
+  const req = { status: { connected: true, models }, targetPaths: ['a.png'], selectedImageModel: cuda };
+  assert.equal(resolveUpscaleModelSelection(models, 'image', '', false), sr.id);
+  assert.equal(resolveUpscaleModelSelection(models, 'image', cuda.id, true), cuda.id);
+  assert.equal(evaluateUpscaleTargetReadiness(req).reason, cuda.reason);
+  assert.equal(evaluateUpscaleTargetReadiness({ ...req, selectedImageModel: sr }).ready, true);
+  cuda.runtimeReady = true;
+  assert.equal(evaluateUpscaleTargetReadiness(req).ready, true);
+});
+
 test('Kandinsky 仅供图片，缺少 ONNX 时仍可关闭 OCR 处理单图', async () => {
   const { resolveUpscaleModelSelection, evaluateUpscaleTargetReadiness } = await loadUpscaleModule();
   const image = { id: 'kandinsky_imagesr_2', kind: 'image', compatible: true, installed: true, reason: '' };

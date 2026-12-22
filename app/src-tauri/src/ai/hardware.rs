@@ -35,6 +35,15 @@ fn card(line: &str) -> Option<Gpu> {
         free: fields.next()?.parse().ok()?,
     })
 }
+
+fn cuda_version(output: &[u8]) -> Option<(u32, u32)> {
+    // Windows nvidia-smi may include process paths in the local code page.
+    let xml = String::from_utf8_lossy(output);
+    let s = xml.split_once("<cuda_version>")?.1.split_once('<')?.0;
+    let (major, minor) = s.split_once('.')?;
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
 impl Hardware {
     pub fn detect(root: &Path) -> Self {
         let mut ram = 0;
@@ -59,22 +68,18 @@ impl Hardware {
                 .output()
                 .ok()
                 .filter(|r| r.status.success())
-                .and_then(|r| String::from_utf8(r.stdout).ok())
+                .map(|r| r.stdout)
         };
         let cards: Vec<_> = query(&[
             "--query-gpu=uuid,memory.total,compute_cap,driver_version,memory.free",
             "--format=csv,noheader,nounits",
         ])
-        .map(|r| r.lines().filter_map(card).collect())
+        .map(|r| String::from_utf8_lossy(&r).lines().filter_map(card).collect())
         .unwrap_or_default();
         let cuda = if cards.is_empty() {
             None
         } else {
-            query(&["-q", "-x"]).and_then(|xml| {
-                let s = xml.split_once("<cuda_version>")?.1.split_once('<')?.0;
-                let (major, minor) = s.split_once('.')?;
-                Some((major.parse().ok()?, minor.parse().ok()?))
-            })
+            query(&["-q", "-x"]).as_deref().and_then(cuda_version)
         };
         Self {
             cards,
@@ -98,7 +103,9 @@ impl Hardware {
             reasons.push("需要支持新一代计算功能的 NVIDIA 显卡（算力 8.0 以上）".into());
         } else {
             cards.retain(|g| g.driver >= driver);
-            if cards.is_empty() || self.cuda < Some(cuda) {
+            if !cards.is_empty() && self.cuda.is_none() {
+                reasons.push("无法读取 NVIDIA 驱动支持的 CUDA 版本，请检查 nvidia-smi 后重新检测".into());
+            } else if cards.is_empty() || self.cuda < Some(cuda) {
                 reasons.push(format!(
                     "请将 NVIDIA 驱动更新至 {}.{:02} 或更高版本",
                     driver / 100,
@@ -143,6 +150,13 @@ impl Hardware {
 mod tests {
     use super::*;
     use crate::ai::cuda::get;
+    #[test]
+    fn non_utf8_process_path_does_not_hide_cuda_version() {
+        let xml = b"<cuda_version>13.0</cuda_version><process_name>D:\\\xb2\xe2\xca\xd4\\python.exe</process_name>";
+        assert_eq!(cuda_version(xml), Some((13, 0)));
+        assert_eq!(cuda_version(b"<cuda_version>N/A</cuda_version>"), None);
+    }
+
     #[test]
     fn download_and_run_have_different_limits() {
         let m = get("recavsr").unwrap();

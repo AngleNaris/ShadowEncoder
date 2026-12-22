@@ -9,7 +9,7 @@ import * as ui from './ui';
 import { useTaskRunner } from './tabs';
 import '../styles/models.css';
 
-type Model = MattingModelEntry & { scales?: number[]; present: boolean; runtimeReady?: boolean; requirements?: string; downloadReason?: string | null };
+type Model = MattingModelEntry & { scales?: number[]; present: boolean; runtimeReady?: boolean; runtimeReason?: string; requirements?: string; downloadReason?: string | null };
 type Status = {
   models: Model[];
   dir: string;
@@ -71,7 +71,7 @@ export function ModelManager({ onBusyChange }: { onBusyChange: (busy: boolean) =
   const [error, setError] = useState('');
   const [active, setActive] = useState('');
   const [confirm, setConfirm] = useState('');
-  const [restart, setRestart] = useState(false);
+  const [restart, setRestart] = useState<string[]>([]);
   const [retry, setRetry] = useState('');
   const confirmationCell = React.useRef<HTMLTableCellElement>(null);
   useEffect(() => {
@@ -103,7 +103,7 @@ export function ModelManager({ onBusyChange }: { onBusyChange: (busy: boolean) =
         if (event.model === id && typeof event.percent === 'number') task.setProgress(Math.floor(event.percent));
       });
       try {
-        if (action === 'install') await invoke('runtime_install');
+        if (action === 'install') await invoke('runtime_install', { runtimeId: id });
         else await invoke('model_action', { model: id, action });
       } finally { stop(); }
     });
@@ -118,8 +118,8 @@ export function ModelManager({ onBusyChange }: { onBusyChange: (busy: boolean) =
       if (action === 'download') setRetry(id);
     } else if (outcome.status === 'canceled') setNotice('任务已取消');
     else if (action === 'install') {
-      setRestart(true);
-      setNotice('环境已安装，重启应用后生效。');
+      setRestart(previous => [...previous, id]);
+      setNotice('环境已安装，请从 Manager 重新启动应用。');
     } else {
       setRetry('');
       setNotice(name + { download: ' 已下载并通过校验', verify: ' 校验通过', remove: ' 已从当前目录删除' }[action]);
@@ -140,6 +140,7 @@ export function ModelManager({ onBusyChange }: { onBusyChange: (busy: boolean) =
   const busy = task.running || !!active;
   const cancel = <ui.Button onClick={task.cancel}>取消</ui.Button>;
   const runtimeReady = status?.runtime && !status.error;
+  const cudaError = models.find(m => m.runtimeReady === false)?.runtimeReason;
   const visibleModels = models.filter(m => filter === '全部' || group(m).includes(filter));
   const message = error || notice || status?.error || (!status ? '正在检测本地环境…' : '');
   return (
@@ -150,28 +151,39 @@ export function ModelManager({ onBusyChange }: { onBusyChange: (busy: boolean) =
       }
     }}>
       <header>
-        {status && <span>已安装 {ready.length} / {models.length}　·　占用 {size(ready.reduce((n, m) => n + m.bytes, 0))}</span>}
+        {status && <span>已下载 {ready.length} / {models.length}　·　占用 {size(ready.reduce((n, m) => n + m.bytes, 0))}</span>}
         <ui.Button className="se-icon-btn" icon={<IconUpdate size={14} />} ariaLabel="重新检测" title="重新检测"
           disabled={busy} onClick={() => { setNotice(''); void refresh(); }} />
         {status && <MoreActions label="环境与目录操作" disabled={busy} items={[
           { label: '更改模型目录', icon: <IconFolder size={14} />, onSelect: () => void changeDir(false) },
           { label: '恢复默认目录', onSelect: () => void changeDir(true) },
-          ...(runtimeReady ? [{ label: '修复运行环境', separatorBefore: true, disabled: restart,
-            onSelect: () => void run('runtime', 'install', '') }] : []),
+          ...(runtimeReady ? [{ label: '修复 ONNX 环境', separatorBefore: true, disabled: restart.includes('onnx-dml'),
+            onSelect: () => void run('onnx-dml', 'install', '') }] : []),
+          ...(!cudaError ? [{ label: '修复 Encoder CUDA', disabled: restart.includes('encoder-cuda'),
+            onSelect: () => void run('encoder-cuda', 'install', '') }] : []),
         ]} />}
       </header>
       {status && <>
         <div className="model-env">
           <div>
             <strong>运行环境</strong>
-            {!import.meta.env.DEV && <small>五款 CUDA 模型本版暂未开放</small>}
             <span title={status.runtime ?? ''}>ONNX Runtime</span>
-            {active === 'runtime' ? <><span>安装中 {task.progress}%</span>{cancel}</> :
-              restart ? <span>等待重启</span> :
+            {active === 'onnx-dml' ? <span>Manager 正在安装…</span> :
+              restart.includes('onnx-dml') ? <span>等待重启</span> :
               runtimeReady ? <span>{status.directml ? 'DirectML · ' + status.gpu : 'CPU 模式'}</span> :
               <ui.Button disabled={busy} icon={<IconImport size={14} />} title="通过 THE SHADOW Manager 安装 ONNX Runtime DirectML"
-                onClick={() => void run('runtime', 'install', '')}>安装环境</ui.Button>}
+                onClick={() => void run('onnx-dml', 'install', '')}>安装环境</ui.Button>}
           </div>
+          <div>
+            <strong>CUDA 超分</strong>
+            <span>Encoder CUDA · 可选</span>
+            {active === 'encoder-cuda' ? <span>Manager 正在安装…</span> :
+              restart.includes('encoder-cuda') ? <span>等待重启</span> :
+              cudaError ? <ui.Button disabled={busy} icon={<IconImport size={14} />}
+                onClick={() => void run('encoder-cuda', 'install', '')}>安装或修复</ui.Button> :
+              <span className="ready">专用依赖已就绪</span>}
+          </div>
+          {cudaError && !restart.includes('encoder-cuda') && <small>{cudaError}</small>}
           <div>
             <strong>模型目录</strong>
             <span className="model-path" title={status.dir}>{status.dir}</span>
@@ -195,7 +207,7 @@ export function ModelManager({ onBusyChange }: { onBusyChange: (busy: boolean) =
               <td>{group(m)}{m.scales && m.scales.length > 1 && ' · ' + m.scales.map(n => `${n}×`).join(' / ')}
                 <small>{m.requirements || descriptions[m.id]}</small>
                 {m.downloadReason && <small className="warn">{m.downloadReason}</small>}
-                {m.runtimeReady === false && !m.downloadReason && m.ready && <small className="warn">请按超分说明安装运行环境</small>}
+                {m.runtimeReady === false && !m.downloadReason && <small className="warn">需安装 Encoder CUDA 才能运行</small>}
               </td>
               <td>{size(m.bytes)}</td>
               <td>{active === m.id ? <ui.ProgressBar value={task.progress} running height={26} /> :
@@ -203,14 +215,14 @@ export function ModelManager({ onBusyChange }: { onBusyChange: (busy: boolean) =
                   tone={m.ready ? 'success' : m.present ? 'warning' : 'idle'} />}</td>
               <td ref={confirm === m.id ? confirmationCell : undefined}>
                 <div className="model-actions" key={active === m.id ? 'running' : confirm === m.id ? 'confirm' : 'idle'}
-                  data-persistent={active === m.id || confirm === m.id || retry === m.id}>
+                  data-persistent={!m.ready || active === m.id || confirm === m.id}>
                   {active === m.id ? cancel : confirm === m.id ? <>
                     <ui.Button className="se-btn-danger" title={m.localPath}
                       onClick={() => void run(m.id, 'remove', m.name)}>确认删除</ui.Button>
                     <ui.Button onClick={() => setConfirm('')}>取消</ui.Button>
                   </> : <>
                     {!m.ready && <ui.Button icon={<IconImport size={14} />} disabled={busy || !!m.downloadReason}
-                      title={m.downloadReason || undefined} onClick={() => void run(m.id, 'download', m.name)}>
+                      title={m.downloadReason || (m.runtimeReady !== undefined ? '从上游下载并校验代码和权重' : undefined)} onClick={() => void run(m.id, 'download', m.name)}>
                       {retry === m.id ? '重试' : m.present ? '补全' : '下载'}
                     </ui.Button>}
                     {m.present && <MoreActions label={m.name + ' 更多操作'} disabled={busy} items={[

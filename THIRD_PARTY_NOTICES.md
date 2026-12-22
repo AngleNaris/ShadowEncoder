@@ -16,3 +16,17 @@ ShadowEncoder depends on third-party software. Copyright in those components rem
 The exact dependency graph is recorded in `app/package-lock.json` and `app/src-tauri/Cargo.lock`. Distributors are responsible for providing the license texts and source-code offers required by the exact FFmpeg and mpv binaries they ship. This repository does not include those binaries.
 
 Gifski is linked into the desktop application with its `gifsicle` feature. Its AGPL-3.0-or-later terms are compatible with ShadowEncoder's AGPL-3.0-or-later licensing. A distributor offering ShadowEncoder under proprietary terms must separately obtain all necessary rights for Gifski and any other copyleft dependency.
+
+## Optional CUDA upscalers on Windows
+
+Encoder and the separate Manager dependency runtime do not redistribute these five implementations or their model weights. Selecting Download retrieves pinned upstream archives, resources and weights. Code is verified and runs locally with the current user's permissions. Check the terms applicable to your intended use before downloading. The application's AGPL does not replace upstream licenses.
+
+| Component | Upstream terms |
+| --- | --- |
+| [Kandinsky ImageSR](https://github.com/kandinskylab/kandinsky-image-sr/tree/908daa1a26cf942b1ecb06a0b02cab5776e39bb6) | MIT, with separate Apache-2.0 VAE |
+| [SeedVR2 standalone](https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler/tree/f7362118d67db1045f4374428a0f5c814c7d0b7a) | Apache-2.0, see also [converted weights](https://huggingface.co/numz/SeedVR2_comfyUI) |
+| [HYPIR](https://github.com/XPixelGroup/HYPIR/blob/b61d107c6cef38f01a93c7833558869731cfa8c1/LICENSE) | SupPixel Pty Ltd. Non-commercial restriction. Sections 2 and 3 reserve rights in proprietary neural network components, including architecture and weights. Obtain any required written permission. The model card label alone does not resolve those rights. [SD 2.1 base](https://huggingface.co/sd2-community/stable-diffusion-2-1-base) has its own Open RAIL++-M restrictions. |
+| [FlashVSR+](https://github.com/OpenImagingLab/FlashVSR_Plus/tree/b515ffc6dba57fdc9ad84c66cadd87d05f27590a) | Apache-2.0 |
+| [ReCaVSR](https://github.com/kopperx/ReCaVSR/tree/304b01ea0a02e3510e93a0f136c2be76727f437c) | Apache-2.0. [Triton Windows](https://pypi.org/project/triton-windows/3.6.0.post26/) and bundled compiler tools have separate terms. |
+
+The Manager runtime carries its own LICENSE.txt, dependency inventory and package notices. It excludes the imageio-ffmpeg binary. Media processing uses Manager FFmpeg.

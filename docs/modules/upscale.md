@@ -63,10 +63,14 @@
 <!-- starcode:section goals -->
 # Windows 本地图片和视频超分
 
-> **2.3.0 正式版**仅开放 Real-ESRGAN 2× 和文字保护。先从 Manager 安装 ONNX Runtime DirectML 1.24.3 并重启。超分已接入预设、流程与 CLI。下文五款 CUDA 模型及其倍率、安装脚本、显存门槛只适用于源码调试。正式版不显示这些下载项，旧任务选择这些模型时会提示改用 Real-ESRGAN。
+> **2.3.1 候选版**恢复 5 款 CUDA 模型。通过 Manager 安装可选的 [Encoder CUDA 1.0.0](../manager-encoder-cuda.md)，再按需下载上游实现与权重。已有权重可点「补全」。HYPIR 仅供非商业使用，使用前请核对[授权范围](../../THIRD_PARTY_NOTICES.md)。下文的 uv 和 PowerShell 安装脚本仅供源码调试。Real-ESRGAN 和自动文字保护使用独立的 ONNX Runtime DirectML 1.24.3。两种环境分别检测。
 
 
 点击左上角应用图标进入「应用设置 → 模型管理」，也可以从超分、抠图的「运行环境」标题栏直接进入。左侧导航项固定为 52 像素，窗口较矮时可以滚动。
+
+首次使用时，先确认「运行环境」下的默认设备。2.3.0 若显示 DirectML 和「待安装」，表示推理环境已连接，当前目录还缺超分权重。Real-ESRGAN 点击图片或视频下的「下载模型」一次即可供两者使用。只有启用自动文字保护才需要另下 PP-OCRv3。2.3.1 将环境状态与权重下载状态分开显示。
+
+「模型管理 → 全部」在 2.3.0 有 7 个内置下载项，包括 Real-ESRGAN 2×、PP-OCRv3、4 个抠图模型和 BEN2 的 CPU 备用权重。2.3.1 增加 5 项，空目录显示 0/12。图片超分 4 项、视频超分 3 项，共用的 Real-ESRGAN 只计一次。列表不依赖网络索引。默认目录为 `%LOCALAPPDATA%\THE SHADOW\ShadowEncoder\matting-models`，升级时优先沿用旧目录偏好。若确实提示缺少 ONNX，请从 Manager 安装或修复 DirectML 1.24.3，再从 Manager 重启应用。启动自检不覆盖 ONNX 或模型。
 
 在「超分模型」中分别选择图片与视频的倍率。混合批次按素材类型使用对应设置。默认 2×，切换到不支持所选倍率的模型时使用 2×。1× 在原尺寸增强细节。尺寸和文件名预览随选择更新。
 
@@ -101,7 +105,7 @@
 
 每个输入路径仅关联当前会话最近一次成功输出。切换素材后只显示对应结果。重启后清空关联，已导出的文件保留。若输出已移走，可切回原图或原片。
 
-## 开发版实验模型（仅源码调试）
+## CUDA 超分模型与硬件条件
 
 在 Windows x64 上打开「应用设置 → 模型管理 → 图片超分」或「视频超分」。下载条件按同一张 NVIDIA 显卡检查，算力至少 8.0。下表是应用当前采用的保守限制，不能用于推算任意尺寸的显存峰值。实机结果见[独立超分记录](upscale-standalone.md)。
 
@@ -113,8 +117,8 @@
 | FlashVSR+ Turbo | 视频 | 12 GB | 32 GB | 12.8 | 572.61 | 10 GiB |
 | ReCaVSR FlashDecoder | 视频 | 16 GB | 32 GB | 13.0 | 580.00 | 12 GiB |
 
-1. 确认模型所在磁盘至少还有缺失文件大小加 1 GiB。运行环境在系统盘单独安装，另留空间给软件包缓存及输出。系统保留的少量显存按 256 MiB 容差处理。未检测到显卡、驱动不符合或空间不足时，下载和补全不可用。仍可校验或删除已有模型。
-2. 安装 uv，在项目根目录用 PowerShell 运行下列命令之一。第二条可仅保留需要的模型名称。首次安装需要访问 GitHub、PyPI 和 PyTorch。基础环境由 Manager 管理。
+1. 确认模型所在磁盘至少还有缺失文件大小加 1 GiB。Manager 库另留运行环境和更新暂存空间。系统保留的少量显存按 256 MiB 容差处理。未检测到显卡、驱动不符合或空间不足时，下载和补全不可用。仍可校验或删除已有模型。
+2. 正式版在「模型管理 → CUDA 超分」选择「安装或修复」，完成后从 Manager 重启。只有未注入 Manager 清单的源码调试才使用以下 uv 安装脚本，第二条可仅保留需要的模型名称。
 
 ```powershell
 ./scripts/install-kandinsky.ps1
@@ -135,7 +139,7 @@
 
 - [模型管理](../../app/src/components/ModelManager.tsx) 和工具页共用 [ONNX 清单](../../app/src-tauri/src/ai/models.rs)、[独立模型清单](../../app/src-tauri/src/ai/cuda.rs) 和[硬件检测](../../app/src-tauri/src/ai/hardware.rs)。Real-ESRGAN 2× 只在磁盘保存一份。五款模型每次下载与运行时均重新读取硬件，运行时将选中卡的 UUID 传给独立进程。
 - [新模型入口](../../app/src-tauri/src/upscale/standalone.py) 从隔离目录加载固定版本，原始像素经管道传输。视频专用模型按时序分块读取 RGB，单片保持模型状态，尾帧填充后裁回实际帧数。另一路 FFmpeg 负责 NUT 时间戳与原始像素，Rust 逐帧恢复文字并校验输出长度。两路解码会增加 CPU 和读盘开销。当前不自动检测切镜。
-- [ImageSR 清单](../../app/src-tauri/src/ai/kandinsky.rs)管理五个固定文件，复用下载及校验。独立依赖位于 %LOCALAPPDATA%\com.shadowencoder.app\kandinsky-runtime-313，和权重分开。列表检查解释器与包文件，实际设备和显存由[内嵌脚本](../../app/src-tauri/src/upscale/kandinsky.py)执行时确认。CUDA 进程只处理 RGB，退出后 Rust 恢复 Alpha 与保护区。
+- [ImageSR 清单](../../app/src-tauri/src/ai/kandinsky.rs)管理五个固定文件，复用下载及校验。正式版依赖位于 Manager 的 encoder-cuda 包，源码调试可使用 %LOCALAPPDATA%\com.shadowencoder.app\kandinsky-runtime-313。列表检查解释器与包文件，实际设备和显存由[内嵌脚本](../../app/src-tauri/src/upscale/kandinsky.py)执行时确认。CUDA 进程只处理 RGB，退出后 Rust 恢复 Alpha 与保护区。
 - [推理模块](../../app/src-tauri/src/upscale/inference.rs) 把 RGBA 的 RGB 通道转为归一化 NCHW 张量。按 256 像素分块，单侧增加 24 像素上下文，裁掉重叠后拼回图像。每个文件加载一次会话，视频各帧复用。首选 DirectML，加载或推理失败时改用 CPU。
 - [媒体模块](../../app/src-tauri/src/ai/media.rs) 复用 FFmpeg、FFprobe 和 NUT 时间戳传递。视频解码端在右边和底部留出空白，Rust 读取原像素并写回两倍尺寸的计算结果，保留帧头和时基。
 - [超分命令](../../app/src-tauri/src/upscale/mod.rs) 将输出先写入目标目录的临时子目录，成功后发布，避免覆盖原件或留下取消任务的半成品。
@@ -155,8 +159,8 @@ Kandinsky 图片任务分别显示运行环境启动、权重加载、分块增�
 ## 共享运行时与模型目录
 
 - 正式版设置在 %LOCALAPPDATA%\THE SHADOW\ShadowEncoder，开发版在 %LOCALAPPDATA%\com.shadowencoder.app.dev。优先读取 model-dir.txt，随后是 SHADOW_MATTING_MODEL_DIR 和 matting-models。首次升级沿用旧模型路径，不移动或删除文件。
-- 正式版从 SHADOW_RUNTIMES_MANIFEST 校验托管 onnx-dml 1.24.3 与同目录 DirectML.dll，检查导出的 DLL 路径。模型管理通过 shadow-manager runtime install 或 repair 安装修复，重启生效。不加载旧版 1.20.1 或 Python 环境。
-- CUDA 重新开放前需要托管 CPython 3.13、Torch 2.11.0+cu128 和独立的模型依赖目录，逐模型验证兼容性。2.3.0 不声明 gpu-pytorch，也不会修改其他应用的 Python 环境。
+- 正式版从 SHADOW_RUNTIMES_MANIFEST 校验托管 onnx-dml 1.24.3 与同目录 DirectML.dll，检查导出的 DLL 路径。模型管理通过 shadow-manager runtime install 或 repair 安装修复，重启生效。ONNX 路径不加载旧版 1.20.1 或 Python 环境。
+- 正式版 CUDA 使用独立的 encoder-cuda 托管条目，校验路径、版本、模型源码标记和依赖，再探测 Python、Torch 与 CUDA。权重可在硬件满足要求时先行下载。运行前重新校验权重与可用显存。通用 gpu-pytorch 不参与解析。
 - 下载使用 Windows 自带 curl.exe，支持 HTTPS_PROXY 或系统手动代理。校验长度和 SHA-256 后发布。RVM ResNet50 沿用上游文件长度与首次本地摘要。列表用文件大小快速检测，手动校验和推理前执行完整校验。
 
 <!-- starcode:section postprocessing-safety -->

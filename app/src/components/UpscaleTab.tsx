@@ -767,10 +767,6 @@ export function UpscaleTab({ onManageModels }: { onManageModels: () => void }) {
   const presetParams = { ...nativeOptions, imageModel: modelId, videoModel: videoModelId, imageScale, videoScale, autoText,
     ...(textRect.length ? { textRect, applyRectToBatch } : {}), ...output };
   const outputPreviewSuffix = upscaleSuffix(previewModel, previewKind === 'image' ? imageScale : videoScale);
-  const hasAnyReadyModel = useMemo(
-    () => connected && models.some((item) => item.compatible && item.installed),
-    [connected, models],
-  );
 
   // 严格按选中 / 全部目标队列包含的实际媒体类型判定就绪态，杜绝“图就绪却放行视频”
   const selectedReadiness = useMemo(
@@ -799,7 +795,7 @@ export function UpscaleTab({ onManageModels }: { onManageModels: () => void }) {
   );
 
   const installModel = (modelId: string, label: string, kind?: UpscaleModelKind) => {
-    if (t.running || !connected) return;
+    if (t.running) return;
     if (kind === 'image') setModelId(modelId);
     if (kind === 'video') setVideoModelId(modelId);
     setResultView('logs');
@@ -944,7 +940,7 @@ export function UpscaleTab({ onManageModels }: { onManageModels: () => void }) {
             t.appendLog(fileLogEvent('file_end', file, i, files.length, 'fail', '模型不可用'));
             continue;
           }
-          if (!modelInfo.compatible) {
+          if (!modelInfo.compatible || modelInfo.runtimeReady === false) {
             const reason = modelInfo.reason || '当前环境不支持该模型';
             bad += 1;
             t.setFail(bad);
@@ -1013,16 +1009,16 @@ export function UpscaleTab({ onManageModels }: { onManageModels: () => void }) {
     const options: ui.ComboBoxOption[] = list.map((model) => {
       const isDownloading = downloadingModel === model.id;
       const statusTag = isDownloading
-        ? '安装中'
+        ? '下载中'
         : !model.compatible
           ? '不可用'
           : model.installed
-            ? '已安装'
-            : '可安装';
+            ? '已下载'
+            : '未下载';
       return {
         label: model.scales?.length === 1 ? model.label.replace(/ \d+×$/, '') : model.label,
         value: model.id,
-        tags: [statusTag],
+        tags: model.compatible && model.runtimeReady === false ? [statusTag, '缺运行时'] : [statusTag],
         disabled: !model.compatible,
         description: model.downloadReason || model.reason || [
           model.scales && model.scales.length > 1 && model.scales.map(n => `${n}×`).join(' / '),
@@ -1036,7 +1032,7 @@ export function UpscaleTab({ onManageModels }: { onManageModels: () => void }) {
       : [];
     const isDownloadingSelected = Boolean(selectedModel && downloadingModel === selectedModel.id);
     const canInstallSelected = Boolean(
-      connected && selectedModel && selectedModel.compatible && !selectedModel.downloadReason && !selectedModel.installed,
+      selectedModel && selectedModel.compatible && !selectedModel.downloadReason && !selectedModel.installed,
     );
     const placeholder = statusLoading && !status
       ? '正在检测模型…'
@@ -1055,7 +1051,7 @@ export function UpscaleTab({ onManageModels }: { onManageModels: () => void }) {
             value={selectedModel?.id ?? ''}
             options={options}
             onChange={(next) => onSelect(String(next))}
-            disabled={t.running || !connected || list.length === 0}
+            disabled={t.running || !list.some(model => model.compatible)}
             placeholder={placeholder}
           />
           {selectedModel && (
@@ -1100,10 +1096,18 @@ export function UpscaleTab({ onManageModels }: { onManageModels: () => void }) {
             </> };
           })} />
         )}
+        {selectedModel?.runtimeReady === false && (
+          <div className="se-upscale-model-reason">
+            <span>{selectedModel.reason}</span>
+            <ui.Button disabled={t.running} onClick={onManageModels}>管理 CUDA 环境</ui.Button>
+          </div>
+        )}
         <ui.AnimatedCollapse open={canInstallSelected}>
           {selectedModel && <div className="se-upscale-model-action-row">
             <span className="se-upscale-model-action-note">
-              {selectedModel.requirements}
+              {selectedModel.id === 'real_esrgan_x2' ? '图片和视频共用，下载一次即可'
+                : selectedModel.id === 'hypir' ? '从上游下载代码和权重，仅限非商业用途，请先确认 HYPIR 授权'
+                : '从上游下载并校验代码和权重'}
             </span>
             <ui.Button
               icon={<IconImport size={14} />}
@@ -1125,25 +1129,6 @@ export function UpscaleTab({ onManageModels }: { onManageModels: () => void }) {
       </div>
     );
   };
-
-  const envTone = statusLoading
-    ? 'running'
-    : !connected
-      ? 'error'
-      : hasAnyReadyModel
-        ? 'success'
-        : models.some((m) => m.compatible)
-          ? 'warning'
-          : 'error';
-  const envBadgeText = statusLoading
-    ? '检测中'
-    : !connected
-      ? '环境缺失'
-      : hasAnyReadyModel
-        ? '已就绪'
-        : models.some((m) => m.compatible)
-          ? '待安装'
-          : '环境受限';
 
   const textModelState = status?.textModel?.state ?? (connected ? 'missing' : 'unknown');
   const textModelReady = Boolean(status?.textModel?.ready);
@@ -1214,17 +1199,14 @@ export function UpscaleTab({ onManageModels }: { onManageModels: () => void }) {
             title="运行环境"
             aside={(
               <div className="se-upscale-env-aside">
-                {envTone === 'success' ? (
-                  <span
-                    className="se-upscale-env-ready"
-                    role="img"
-                    aria-label="已就绪"
-                    title="已就绪"
-                  >
-                    <IconCheck size={14} />
+                {statusLoading ? (
+                  <ui.StatusBadge text="检测中" tone="running" />
+                ) : connected ? (
+                  <span className="se-upscale-env-ready">
+                    <IconCheck size={14} />已就绪
                   </span>
                 ) : (
-                  <ui.StatusBadge text={envBadgeText} tone={envTone} />
+                  <ui.StatusBadge text={statusError ? '检测失败' : '环境未就绪'} tone="error" />
                 )}
                 <ui.Button
                   className="se-icon-btn"
@@ -1248,14 +1230,7 @@ export function UpscaleTab({ onManageModels }: { onManageModels: () => void }) {
             {connectionMessage ? (
               <div className="se-option-stack">
                 <ui.WarnLabel>{connectionMessage}</ui.WarnLabel>
-                {status?.gpu && (
-                  <ui.FieldGrid tight>
-                    <ui.FieldLabel>本机显卡</ui.FieldLabel>
-                    <span className="se-upscale-env-val" title={status.gpu}>
-                      {status.gpu}
-                    </span>
-                  </ui.FieldGrid>
-                )}
+                <ui.Button disabled={t.running} onClick={onManageModels}>打开模型管理</ui.Button>
               </div>
             ) : (
               <ui.FieldGrid tight>

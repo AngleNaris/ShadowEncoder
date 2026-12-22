@@ -23,7 +23,7 @@ pub struct Bundle {
     pub vram: u64,
     pub ram: u64,
     pub free: u64,
-    source: &'static str,
+    pub source: Model,
     files: &'static [Model],
 }
 macro_rules! part {
@@ -102,6 +102,36 @@ macro_rules! part {
         }
     };
 }
+macro_rules! upstream {
+    ($repo:literal, $rev:literal, $size:literal, $hash:literal) => {
+        Model {
+            id: $repo,
+            name: concat!($repo, " 上游实现"),
+            file: concat!("source-", $rev, ".zip"),
+            usage: &["upscale"],
+            license: "",
+            kind: Kind::Upscale,
+            bytes: $size,
+            sha256: Some($hash),
+            revision: $rev,
+            url: concat!("https://codeload.github.com/", $repo, "/zip/", $rev),
+        }
+    };
+}
+
+pub const TRITON: Model = Model {
+    id: "triton-windows",
+    name: "Triton Windows",
+    file: "triton_windows-3.6.0.post26-cp313-cp313-win_amd64.whl",
+    usage: &["upscale"],
+    license: "",
+    kind: Kind::Upscale,
+    bytes: 47402101,
+    sha256: Some("033f3d50c6a0e4539a3ccfa042304dbf76bf79155f382f9c09d010323d5a9a32"),
+    revision: "3.6.0.post26",
+    url: "https://files.pythonhosted.org/packages/2e/69/7579a5da5d8c5372711bb4b99a185ad35eae6c7549d85b9f75171e06832b/triton_windows-3.6.0.post26-cp313-cp313-win_amd64.whl",
+};
+
 pub static ALL: &[Bundle] = &[
     Bundle {
         id: kandinsky::ID,
@@ -114,7 +144,10 @@ pub static ALL: &[Bundle] = &[
         vram: 12,
         ram: 16,
         free: 10,
-        source: "",
+        source: upstream!(
+            "kandinskylab/kandinsky-image-sr", "908daa1a26cf942b1ecb06a0b02cab5776e39bb6", 2656451,
+            "9375a14eca8f2f5c2a57fa3c13b0e39140fd21c358f3689716785a9f7eaccf96"
+        ),
         files: kandinsky::FILES,
     },
     Bundle {
@@ -128,7 +161,10 @@ pub static ALL: &[Bundle] = &[
         vram: 12,
         ram: 24,
         free: 9,
-        source: "f7362118d67db1045f4374428a0f5c814c7d0b7a",
+        source: upstream!(
+            "numz/ComfyUI-SeedVR2_VideoUpscaler", "f7362118d67db1045f4374428a0f5c814c7d0b7a", 4864955,
+            "f12c9a0219e5f799bfe6341bddb53275ee3f7eadc1bcd79e271d0fc0c719b662"
+        ),
         files: &[
             part!(
                 seed,
@@ -148,14 +184,17 @@ pub static ALL: &[Bundle] = &[
         id: "hypir",
         name: "HYPIR",
         kind: "image",
-        license: "限非商业使用 · Open RAIL++-M",
+        license: "HYPIR 协议 · 仅限非商业，需确认授权 · SD 2.1 Open RAIL++-M",
         folder: "hypir",
         suffix: "_HYPIR_2x",
         scales: &[1, 2, 3, 4],
         vram: 8,
         ram: 16,
         free: 6,
-        source: "b61d107c6cef38f01a93c7833558869731cfa8c1",
+        source: upstream!(
+            "XPixelGroup/HYPIR", "b61d107c6cef38f01a93c7833558869731cfa8c1", 7605288,
+            "b9c8c8b12b1b544dab704ae7a71e0d560f346f939124fd175560485c18662e5d"
+        ),
         files: &[
             part!(
                 lora,
@@ -242,7 +281,10 @@ pub static ALL: &[Bundle] = &[
         vram: 12,
         ram: 32,
         free: 10,
-        source: "b515ffc6dba57fdc9ad84c66cadd87d05f27590a",
+        source: upstream!(
+            "OpenImagingLab/FlashVSR_Plus", "b515ffc6dba57fdc9ad84c66cadd87d05f27590a", 8943306,
+            "f67fb7632222063cd490a8ef1a359f2f7828a06e6f8b67ca7bb95a6d636bc3ad"
+        ),
         files: &[
             part!(
                 flash,
@@ -275,7 +317,10 @@ pub static ALL: &[Bundle] = &[
         vram: 16,
         ram: 32,
         free: 12,
-        source: "304b01ea0a02e3510e93a0f136c2be76727f437c",
+        source: upstream!(
+            "kopperx/ReCaVSR", "304b01ea0a02e3510e93a0f136c2be76727f437c", 41916235,
+            "6308b8c0e61c30c5628215d63bdfd191a82481561c9b9d31bf96e64117008c39"
+        ),
         files: &[
             part!(
                 reca,
@@ -319,9 +364,62 @@ pub static ALL: &[Bundle] = &[
 pub fn get(id: &str) -> Option<&'static Bundle> {
     ALL.iter().find(|m| m.id == id)
 }
-pub const UNAVAILABLE: &str = "本版暂未开放五款 CUDA 模型，请使用 Real-ESRGAN 2×";
+pub const RUNTIME_ID: &str = "encoder-cuda";
+const PACKAGES: &str = "encoder-cuda-1.0.0-packages.txt";
+const EXPECTED_PACKAGES: &str = include_str!("../../../../docs/encoder-cuda-1.0.0-packages.txt");
+const INSTALL: &str = "请在模型管理中安装 Encoder CUDA 1.0.0，再从 Manager 重启。共享 PyTorch 2.7.1 不适用";
+const REPAIR: &str = "Encoder CUDA 文件缺失或版本不匹配，请在 Manager 修复 encoder-cuda 1.0.0 后重启";
+
+pub struct Python {
+    pub exe: PathBuf,
+    pub shared: PathBuf,
+    pub packages: PathBuf,
+}
+
+fn managed_root(entry: &Value) -> Result<PathBuf> {
+    if entry["source"] != "managed" || entry["version"] != "1.0.0" {
+        return Err(INSTALL.into());
+    }
+    let env = &entry["env"];
+    let root = PathBuf::from(env["SHADOW_RUNTIME_ENCODER_CUDA_ROOT"].as_str().ok_or(REPAIR)?);
+    let exe = root.join("env/python.exe");
+    if !root.is_absolute()
+        || env["SHADOW_RUNTIME_ENCODER_CUDA_PYTHON"].as_str().map(Path::new) != Some(&exe)
+    {
+        return Err(REPAIR.into());
+    }
+    Ok(root)
+}
+
+// Import Torch once per app launch, not once per model. Workers recheck their selected GPU.
+fn probe_torch(py: &Python) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    static READY: std::sync::Mutex<Option<(PathBuf, Result<()>)>> = std::sync::Mutex::new(None);
+    let mut cached = READY.lock().map_err(msg)?;
+    if let Some((exe, result)) = cached.as_ref() {
+        if exe == &py.exe {
+            return result.clone();
+        }
+    }
+    let check = "import sys; sys.path.insert(0,sys.argv[1]); import torch; \
+        sys.exit(1 if sys.version_info[:3]!=(3,13,15) or sys.maxsize!=2**63-1 or torch.__version__!='2.11.0+cu128' \
+        or torch.version.cuda!='12.8' else 0 if torch.cuda.is_available() else 2)";
+    let result = std::process::Command::new(&py.exe)
+        .creation_flags(0x08000000)
+        .args(["-I", "-B", "-S", "-X", "utf8", "-c", check])
+        .arg(&py.shared)
+        .env("OMP_NUM_THREADS", "1")
+        .output();
+    let status = match result.ok().and_then(|out| out.status.code()) {
+        Some(0) => Ok(()),
+        Some(2) => Err("PyTorch 未检测到可用 CUDA 设备，请检查 NVIDIA 驱动并重启应用".into()),
+        _ => Err("无法加载 Python 3.13 / PyTorch 2.11.0+cu128，请在 Manager 修复 Encoder CUDA".into()),
+    };
+    *cached = Some((py.exe.clone(), status.clone()));
+    status
+}
+
 pub fn entries(root: &Path) -> Vec<Value> {
-    if !cfg!(debug_assertions) { return Vec::new(); }
     let hw = Hardware::detect(root);
     ALL.iter().map(|m| m.entry(root, &hw)).collect()
 }
@@ -329,9 +427,14 @@ impl Bundle {
     pub fn directory(&self, root: &Path) -> PathBuf {
         root.join(self.folder)
     }
+    fn parts(&self) -> impl Iterator<Item = Model> {
+        std::iter::once(self.source)
+            .chain((self.id == "recavsr").then_some(TRITON))
+            .chain(self.files.iter().copied())
+    }
+
     fn missing(&self, dir: &Path) -> u64 {
-        self.files
-            .iter()
+        self.parts()
             .filter(|f| !f.entry(dir).ready)
             .map(|f| f.bytes)
             .sum()
@@ -342,14 +445,14 @@ impl Bundle {
         let reason = hw.check(self, missing, false).err();
         let env = self.python().err();
         let runtime_ready = env.is_none();
-        let compatible = reason.is_none() && (missing > 0 || runtime_ready);
+        let compatible = reason.is_none();
         json!({
         "id":self.id,"name":self.name,"label":self.name,"usage":["upscale",self.kind],"kind":self.kind,
-        "license":self.license,"revision":self.files[0].revision,"bytes":self.files.iter().map(|f|f.bytes).sum::<u64>(),
-        "localPath":dir,"ready":missing==0,"installed":missing==0,"present":self.files.iter().any(|f|dir.join(f.file).is_file()),
+        "license":self.license,"revision":self.files[0].revision,"bytes":self.parts().map(|f|f.bytes).sum::<u64>(),
+        "localPath":dir,"ready":missing==0,"installed":missing==0,"present":self.parts().any(|f|dir.join(f.file).is_file()),
         "runtimeReady":runtime_ready,"compatible":compatible,"suffix":self.suffix,"scales":self.scales,
         "requirements":format!("{} GB 显存 · {} GB 内存",self.vram,self.ram),
-        "downloadReason":reason,"reason":reason.or(if missing==0 {env}else{None}).unwrap_or_default()
+        "downloadReason":reason,"runtimeReason":env,"reason":reason.or(env).unwrap_or_default()
         })
     }
 
@@ -365,9 +468,9 @@ impl Bundle {
         if action == "download" {
             Hardware::detect(root).check(self, self.missing(&dir), false)?;
         }
-        let total = self.files.iter().map(|f| f.bytes).sum();
+        let total = self.parts().map(|f| f.bytes).sum();
         let mut done = 0;
-        for &part in self.files {
+        for part in self.parts() {
             job.check()?;
             let path = dir.join(part.file);
             match action {
@@ -392,14 +495,59 @@ impl Bundle {
         Ok(())
     }
 
-    pub fn python(&self) -> Result<(PathBuf, PathBuf, PathBuf)> {
+    fn layer(&self) -> &'static str {
+        match self.id {
+            kandinsky::ID => "kandinsky",
+            "flashvsr_plus" => "flashvsrplus",
+            id => id,
+        }
+    }
+
+    fn managed_python(&self, root: &Path) -> Result<Python> {
+        let dir = root.join("layers").join(self.layer());
+        let packages = dir.join("Lib/site-packages");
+        let shared = root.join("env/Lib/site-packages");
+        let exe = root.join("env/python.exe");
+        let dep = match self.id {
+            kandinsky::ID => "diffusers-0.43.0",
+            "seedvr2" | "recavsr" => "diffusers-0.37.1",
+            "hypir" => "diffusers-0.32.2",
+            "flashvsr_plus" => "huggingface_hub-0.36.0",
+            _ => return Err(REPAIR.into()),
+        };
+        if !exe.is_file() || !root.join("env/python313.dll").is_file()
+            || !fs::read_to_string(root.join(PACKAGES)).map_err(|_| REPAIR)?.lines().eq(EXPECTED_PACKAGES.lines())
+            || !shared.join("torch/lib/torch_cuda.dll").is_file()
+            || !shared.join("torch-2.11.0+cu128.dist-info/METADATA").is_file()
+            || !packages.join(format!("{dep}.dist-info/METADATA")).is_file()
+        {
+            return Err(REPAIR.into());
+        }
+        Ok(Python { exe, shared, packages })
+    }
+
+    pub fn python(&self) -> Result<Python> {
+        if let Some(entry) = crate::runtime_entry(RUNTIME_ID) {
+            let root = managed_root(&entry)?;
+            for key in ["SHADOW_RUNTIME_ENCODER_CUDA_ROOT", "SHADOW_RUNTIME_ENCODER_CUDA_PYTHON"] {
+                if std::env::var_os(key).is_some_and(|p| Some(Path::new(&p)) != entry["env"][key].as_str().map(Path::new)) {
+                    return Err("Encoder CUDA 路径与清单不一致，请从 Manager 重新启动".into());
+                }
+            }
+            let py = self.managed_python(&root)?;
+            probe_torch(&py)?;
+            return Ok(py);
+        }
+        if !cfg!(debug_assertions) || std::env::var_os("SHADOW_RUNTIMES_MANIFEST").is_some() {
+            return Err(INSTALL.into());
+        }
         let base = runtime::base().ok_or("找不到本地应用目录")?;
-        let dir = base.join(if self.source.is_empty() {
+        let dir = base.join(if self.id == kandinsky::ID {
             "kandinsky-runtime-313".into()
         } else {
             format!("{}-runtime-313", self.id)
         });
-        let hint = "请按超分使用说明安装此模型的运行环境";
+        let hint = INSTALL;
         let cfg = fs::read_to_string(dir.join("pyvenv.cfg")).map_err(|_| hint)?;
         let home = cfg
             .lines()
@@ -407,22 +555,13 @@ impl Bundle {
             .ok_or(hint)?;
         let exe = Path::new(home).join("python.exe");
         let packages = dir.join("Lib/site-packages");
-        let src = dir.join(format!("source-{}", self.source));
-        let installed = if self.source.is_empty() {
-            packages.join("kandinsky_image_sr/__init__.py").is_file()
-        } else {
-            src.is_dir()
-                && fs::read_to_string(dir.join("ready"))
-                    .is_ok_and(|value| value.trim() == self.source)
-        };
         if !exe.is_absolute()
             || !exe.is_file()
             || !packages.join("torch/__init__.py").is_file()
-            || !installed
         {
             return Err(hint.into());
         }
-        Ok((exe, packages, src))
+        Ok(Python { exe, shared: packages.clone(), packages })
     }
 
     pub fn device(&self, root: &Path) -> Result<String> {
@@ -434,6 +573,39 @@ impl Bundle {
 mod tests {
     use super::*;
     #[test]
+    fn managed_cuda_rejects_other_sources_and_mismatched_python() {
+        let root = Path::new(r"C:\Users\新 用户\Encoder CUDA");
+        let mut entry = json!({"source":"managed","version":"1.0.0","env":{
+            "SHADOW_RUNTIME_ENCODER_CUDA_ROOT":root,
+            "SHADOW_RUNTIME_ENCODER_CUDA_PYTHON":root.join("env/python.exe")
+        }});
+        assert_eq!(managed_root(&entry).unwrap(), root);
+        assert!(get("hypir").unwrap().managed_python(root).is_err());
+        entry["env"]["SHADOW_RUNTIME_ENCODER_CUDA_PYTHON"] = json!(root.join("python/python.exe"));
+        assert!(managed_root(&entry).is_err());
+        entry["env"]["SHADOW_RUNTIME_ENCODER_CUDA_PYTHON"] = json!(root.join("env/python.exe"));
+        entry["source"] = json!("local");
+        assert!(managed_root(&entry).is_err());
+        entry["source"] = json!("managed");
+        entry["version"] = json!("2.7.1");
+        assert!(managed_root(&entry).is_err());
+        entry["version"] = json!("1.0.0");
+        entry["env"]["SHADOW_RUNTIME_ENCODER_CUDA_PYTHON"] = json!("python.exe");
+        assert!(managed_root(&entry).is_err());
+    }
+
+    #[test]
+    fn public_catalog_has_five_cuda_profiles_and_seven_onnx_entries() {
+        assert_eq!(models::all().count(), 7);
+        assert_eq!(ALL.iter().map(|m| m.id).collect::<Vec<_>>(),
+            [kandinsky::ID, "seedvr2", "hypir", "flashvsr_plus", "recavsr"]);
+        assert_eq!(ALL.iter().filter(|m| m.kind == "image").count(), 3);
+        assert!(EXPECTED_PACKAGES.contains("[env/Lib/site-packages]"));
+        for model in ALL {
+            assert!(EXPECTED_PACKAGES.contains(&format!("[layers/{}/Lib/site-packages]", model.layer())));
+        }
+    }
+    #[test]
     fn every_model_has_one_kind_and_valid_hashes() {
         for (index, b) in ALL.iter().enumerate() {
             assert!(matches!(b.kind, "image" | "video"));
@@ -442,7 +614,7 @@ mod tests {
                 && other.suffix != b.suffix));
             assert!(b.scales.contains(&2));
             assert!(b.vram >= b.free);
-            for f in b.files {
+            for f in b.parts() {
                 assert!(f.sha256.unwrap().bytes().all(|c| c.is_ascii_hexdigit()));
                 assert!(Path::new(f.file)
                     .components()
@@ -450,6 +622,26 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn upstream_code_is_required_even_with_cached_weights() -> Result<()> {
+        let tmp = crate::alpha::Scratch::new(&std::env::temp_dir(), "code-test")?;
+        for b in ALL {
+            let dir = b.directory(&tmp.0);
+            fs::create_dir_all(&dir).map_err(msg)?;
+            assert!(b.source.url.starts_with("https://codeload.github.com/"));
+            assert!(b.source.file.contains(b.source.revision));
+            assert!(b.parts().filter(|p| p.file.ends_with(".whl")).count() == usize::from(b.id == "recavsr"));
+            let only_code = Bundle { files: &[], ..*b };
+            let before = only_code.missing(&dir);
+            fs::write(dir.join(b.source.file), b"not code").map_err(msg)?;
+            assert_eq!(only_code.missing(&dir), before);
+            assert!(only_code.action(&tmp.0, "verify", &Job::new(), |_, _| {}).is_err());
+            assert!(!EXPECTED_PACKAGES.contains("kandinsky-image-sr=="));
+            assert!(!EXPECTED_PACKAGES.contains("triton-windows=="));
+        }
+        Ok(())
+    }
+
     #[test]
     #[ignore = "reports the actual local GPU and model download decisions"]
     fn local_cuda_status() {
@@ -468,13 +660,13 @@ mod tests {
         let tmp = crate::alpha::Scratch::new(&std::env::temp_dir(), "bundle-test")?;
         for m in ALL {
             let dir = m.directory(&tmp.0);
-            for f in m.files {
+            for f in std::iter::once(&m.source).chain(m.files) {
                 assert_eq!(f.sha256.unwrap().len(), 64);
                 assert_eq!(f.revision.len(), 40);
                 assert!(f.url.contains(f.revision) && f.url.starts_with("https://"));
                 assert!(f.bytes > 0);
             }
-            let file = dir.join(m.files[0].file);
+            let file = dir.join(m.source.file);
             fs::create_dir_all(file.parent().unwrap()).map_err(msg)?;
             fs::write(dir.join("user.txt"), b"keep").map_err(msg)?;
             fs::write(&file, b"bad").map_err(msg)?;
@@ -491,7 +683,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    #[ignore = "requires compatible hardware and network for HYPIR and ReCaVSR configs"]
+    #[ignore = "downloads upstream code, ReCaVSR Triton and small HYPIR / ReCaVSR configs"]
     fn complete_missing_configs() -> Result<()> {
         let tmp = crate::alpha::Scratch::new(&std::env::temp_dir(), "bundle-download")?;
         for (id, range) in [("hypir", 1..3), ("recavsr", 3..6)] {
