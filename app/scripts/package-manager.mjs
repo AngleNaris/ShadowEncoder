@@ -126,12 +126,8 @@ try {
     schemaVersion: 1, kind: 'app', distribution: 'manager', id: pkg.name, version, tag: 'v' + version,
     arch: 'x64', platform: 'windows', buildCommit: gitHead, buildDirty: false,
     builtAt: meta.builtAt, preEncrypted: false,
-    releaseNotes: '修复新机未下载模型时的环境提示。恢复五款 CUDA 超分模型，在模型管理安装 Encoder CUDA 并按需从上游下载代码和权重。HYPIR 限非商业使用。保留 FFmpeg 9 和 ONNX Runtime DirectML 1.24.3 支持。',
-    runtimeDeps: [
-      { runtimeId: 'ffmpeg', required: true, minVersion: '9.0.0', purpose: '视频转码与素材探测' },
-      { runtimeId: 'onnx-dml', required: false, minVersion: '1.24.3', purpose: '原生 DirectML 超分推理' },
-      { runtimeId: 'encoder-cuda', required: false, minVersion: '1.0.0', purpose: '五款 CUDA 超分模型专用 Python 3.13 与 PyTorch 2.11.0+cu128' },
-    ],
+    releaseNotes: '环境状态与模型下载分开显示。FFmpeg、DirectML 和可选的 Encoder CUDA 由 THE SHADOW Manager 统一准备。五款 CUDA 超分模型需在 Manager 完成官方依赖配置后使用，模型代码和权重按需获取。HYPIR 限非商业使用。',
+    runtimeDeps: JSON.parse(readFileSync(resolve(appRoot, 'runtime-deps.json'), 'utf8')),
     packages: [{ packageId, label, packageVersion, required, unpackedSize, archiveFilename, archiveSha256, parts }],
   };
   if (git('rev-parse', 'HEAD') !== gitHead || git('status', '--porcelain')) throw new Error('打包期间工作树发生变化');

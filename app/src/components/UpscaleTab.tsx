@@ -746,7 +746,7 @@ export function UpscaleTab({ onManageModels }: { onManageModels: () => void }) {
   }, [refreshStatus]);
 
   const connected = Boolean(!statusError && status && status.connected !== false);
-  const connectionMessage = statusError || (status && status.connected === false ? (status.reason || '请在设置的「模型管理」中安装共享推理环境') : null);
+  const connectionMessage = statusError || (status && status.connected === false ? (status.reason || '请在 THE SHADOW Manager 的「运行环境」中检查推理依赖') : null);
 
   const models = status?.models ?? [];
   const imageModels = useMemo(
@@ -1037,7 +1037,7 @@ export function UpscaleTab({ onManageModels }: { onManageModels: () => void }) {
     const placeholder = statusLoading && !status
       ? '正在检测模型…'
       : !connected
-        ? '安装运行环境后可选'
+        ? 'Manager 准备好环境后可选'
         : list.length === 0
           ? '暂无模型'
           : '暂无可用模型';
@@ -1099,7 +1099,7 @@ export function UpscaleTab({ onManageModels }: { onManageModels: () => void }) {
         {selectedModel?.runtimeReady === false && (
           <div className="se-upscale-model-reason">
             <span>{selectedModel.reason}</span>
-            <ui.Button disabled={t.running} onClick={onManageModels}>管理 CUDA 环境</ui.Button>
+            <ui.Button disabled={t.running} onClick={onManageModels}>查看环境状态</ui.Button>
           </div>
         )}
         <ui.AnimatedCollapse open={canInstallSelected}>

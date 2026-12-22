@@ -7,10 +7,6 @@ use std::sync::OnceLock;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-pub fn base() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|v| PathBuf::from(v).join("com.shadowencoder.app"))
-}
-
 fn shared_runtime() -> Option<PathBuf> {
     let entry = crate::runtime_entry("onnx-dml")?;
     if entry["source"] != "managed" || entry["version"] != "1.24.3" { return None; }
@@ -27,13 +23,7 @@ fn shared_runtime() -> Option<PathBuf> {
 }
 
 pub(crate) fn runtime_path() -> Option<PathBuf> {
-    let shared = shared_runtime();
-    if shared.is_some() || !cfg!(debug_assertions) { return shared; }
-    ["SHADOW_MATTING_ORT_DLL", "ORT_DYLIB_PATH"].into_iter()
-        .filter_map(|key| std::env::var_os(key).map(PathBuf::from))
-        .chain(std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p)
-            .join("com.shadowencoder.app/matting-runtime/onnxruntime.dll")))
-        .find(|p| p.is_absolute() && p.is_file())
+    shared_runtime()
 }
 
 pub(crate) fn init() -> Result<()> {
@@ -42,7 +32,7 @@ pub(crate) fn init() -> Result<()> {
     let _lock = LOCK.lock().map_err(err)?;
     if INIT.get().is_none() {
         let path = runtime_path()
-            .ok_or("请在 Manager 安装 ONNX Runtime DirectML 1.24.3 后重启应用")?;
+            .ok_or("请在 THE SHADOW Manager 的「运行环境」中检查 ONNX Runtime DirectML 1.24.3，然后从 Manager 重启应用")?;
         let directml = path.with_file_name("DirectML.dll");
         if directml.is_file() {
             use std::os::windows::ffi::OsStrExt;

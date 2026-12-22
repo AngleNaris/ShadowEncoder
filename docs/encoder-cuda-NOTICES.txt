@@ -1,4 +1,4 @@
-Encoder CUDA 1.0.0 | Windows x64 dependency runtime
+Encoder CUDA 1.0.0 | Windows x64 local dependency inventory (not a redistribution package)
 
 See encoder-cuda-1.0.0-packages.txt for exact versions in each import path.
 All components remain under their respective copyright and license terms.
@@ -8,9 +8,10 @@ NVIDIA CUDA libraries, cuDNN and Microsoft runtime components remain subject
 to their respective vendor terms. See https://docs.nvidia.com/cuda/eula/
 and https://developer.nvidia.com/cudnn for NVIDIA terms.
 Other Python distributions: see the LICENSE, NOTICE, licenses and METADATA
-files in their respective .dist-info directories. Installed wheels are
-relocated, installation metadata and script launchers omitted, and RECORD
-updated. The imageio-ffmpeg executable is omitted. Use Manager FFmpeg 9.
+files in their respective .dist-info directories. Manager must retain applicable notices and
+obtain components from their publishers on the user's device. ReCaVSR
+additionally requires triton-windows 3.6.0.post26 and its compiler tools.
+Use Manager FFmpeg 9 instead of the imageio-ffmpeg binary.
 
 No Kandinsky ImageSR, SeedVR2, HYPIR, FlashVSR+ or ReCaVSR implementation,
 prompt tensors, model weights or triton-windows compiler are distributed

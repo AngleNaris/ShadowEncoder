@@ -50,7 +50,7 @@ ShadowEncoder 是一个 Windows 桌面应用，把日常做视频时那些零散
 
 ## Windows 本地模型管理
 
-点击左上角应用图标，打开「应用设置 → 模型管理」。Real-ESRGAN、文字检测和抠图共用 ONNX Runtime。旧权重可继续使用，运行时由 THE SHADOW Manager 统一安装。缺少基础环境时点击「安装环境」，下载完成后重启应用。可用时优先使用 DirectML，模型加载或运行失败时可回退 CPU。离线使用前先下载需要的模型。
+点击左上角应用图标，打开「应用设置 → 模型管理」。Real-ESRGAN、文字检测和抠图共用 ONNX Runtime。旧权重可继续使用，运行时由 THE SHADOW Manager 统一安装。缺少依赖时请在 Manager 的「运行环境」中补全，再从 Manager 重启应用。可用时优先使用 DirectML，模型加载或运行失败时可回退 CPU。离线使用前先下载需要的模型。
 
 新装默认目录为 %LOCALAPPDATA%\THE SHADOW\ShadowEncoder\matting-models，升级保留旧目录引用。更改目录对所有本地模型生效，原文件保留在原处。「恢复默认」使用新装目录。模型支持下载、取消、重试、校验和确认删除。删除共享的超分模型会同时影响图片和视频。
 

@@ -6810,7 +6810,6 @@ fn main() {
             #[cfg(windows)]
             ai::manager::model_action,
             #[cfg(windows)]
-            ai::manager::runtime_install,
             #[cfg(windows)]
             upscale::upscale_status,
             #[cfg(windows)]

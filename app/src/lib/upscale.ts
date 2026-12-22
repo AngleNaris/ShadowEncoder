@@ -142,14 +142,14 @@ export function evaluateUpscaleTargetReadiness(input: {
   if (statusLoading) return { ready: false, reason: '正在检测运行环境...' };
   if (statusError) return { ready: false, reason: statusError };
   if (!status || status.connected === false) {
-    return { ready: false, reason: status?.reason || '请在设置的「模型管理」中安装推理环境' };
+    return { ready: false, reason: status?.reason || '请在 THE SHADOW Manager 的「运行环境」中检查推理依赖' };
   }
 
   const hasImages = targetPaths.some(isImagePath);
   const hasVideos = targetPaths.some(isVideoPath);
   for (const model of [hasImages && selectedImageModel, hasVideos && selectedVideoModel]) {
     if (model && model.runtimeReady === false) {
-      return { ready: false, reason: model.reason || '请在模型管理中安装 Encoder CUDA' };
+      return { ready: false, reason: model.reason || '请在 Manager 的「运行环境」中检查 Encoder CUDA' };
     }
   }
   const imageReady = Boolean(selectedImageModel?.compatible && selectedImageModel.runtimeReady !== false && selectedImageModel.installed);

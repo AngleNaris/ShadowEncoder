@@ -63,7 +63,7 @@
 <!-- starcode:section goals -->
 # Windows 本地图片和视频超分
 
-> **2.3.1 候选版**恢复 5 款 CUDA 模型。通过 Manager 安装可选的 [Encoder CUDA 1.0.0](../manager-encoder-cuda.md)，再按需下载上游实现与权重。已有权重可点「补全」。HYPIR 仅供非商业使用，使用前请核对[授权范围](../../THIRD_PARTY_NOTICES.md)。下文的 uv 和 PowerShell 安装脚本仅供源码调试。Real-ESRGAN 和自动文字保护使用独立的 ONNX Runtime DirectML 1.24.3。两种环境分别检测。
+> **2.3.1 候选版**恢复 5 款 CUDA 模型。通过 Manager 安装可选的 [Encoder CUDA 1.0.0](../manager-encoder-cuda.md)，再按需下载上游实现与权重。已有权重可点「补全」。HYPIR 仅供非商业使用，使用前请核对[授权范围](../../THIRD_PARTY_NOTICES.md)。运行时由 Manager 统一准备。Real-ESRGAN 和自动文字保护使用独立的 ONNX Runtime DirectML 1.24.3。两种环境分别检测。
 
 
 点击左上角应用图标进入「应用设置 → 模型管理」，也可以从超分、抠图的「运行环境」标题栏直接进入。左侧导航项固定为 52 像素，窗口较矮时可以滚动。
@@ -118,19 +118,14 @@
 | ReCaVSR FlashDecoder | 视频 | 16 GB | 32 GB | 13.0 | 580.00 | 12 GiB |
 
 1. 确认模型所在磁盘至少还有缺失文件大小加 1 GiB。Manager 库另留运行环境和更新暂存空间。系统保留的少量显存按 256 MiB 容差处理。未检测到显卡、驱动不符合或空间不足时，下载和补全不可用。仍可校验或删除已有模型。
-2. 正式版在「模型管理 → CUDA 超分」选择「安装或修复」，完成后从 Manager 重启。只有未注入 Manager 清单的源码调试才使用以下 uv 安装脚本，第二条可仅保留需要的模型名称。
-
-```powershell
-./scripts/install-kandinsky.ps1
-./scripts/install-upscale.ps1 -Models seedvr2,hypir,flashvsr_plus,recavsr
-```
+2. 在 Manager 安装应用时或「运行环境」中勾选 Encoder CUDA。确认上游来源与许可后，由 Manager 在本机准备依赖。ReCaVSR 还需选装 Triton Windows。完成后从 Manager 重启。
 
 3. 在模型管理下载，或从「超分」选择对应的模型并下载。若已有部分文件，点击「补全」。校验异常的文件应先移出模型目录再补全，应用不自动覆盖。运行环境安装后点击「重新检测」。已下载与能运行分开显示。HYPIR 仅按[上游非商业条款](https://github.com/XPixelGroup/HYPIR/blob/main/LICENSE)使用，基座遵守 Open RAIL++-M。
 4. 加入图片或视频，分别选择模型和倍率。显存临时不足时关闭其他占用显存的应用或选择 Real-ESRGAN。推理失败会停止该项，不会自动换模型。视频建议先试短片。
 
 ## 开发版使用 Kandinsky ImageSR 2.0
 
-1. Windows x64 需支持 BF16 的 NVIDIA 显卡及兼容 CUDA 12.8 的驱动，建议预留 12 GiB 显存。WORK 已配置。其他开发机安装 uv 后，在仓库根目录的 PowerShell 运行 `./scripts/install-kandinsky.ps1`，检查末尾的 GPU 名称。脚本需要访问 GitHub、PyTorch 和 PyPI，如有需要请在本地设置 HTTPS_PROXY。
+1. Windows x64 需支持 BF16 的 NVIDIA 显卡及兼容 CUDA 12.8 的驱动，建议预留 12 GiB 显存。调试和正式版均使用 Manager 清单及导出。
 2. 打开「应用设置 → 模型管理 → 图片超分」，下载 Kandinsky ImageSR 2.0（7.54 GiB）。已有[固定快照](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/tree/44f95143faaac940723baba66e82ad01e8f0cba7)可把 model_index.json、transformer/ 和 vae/ 中的两个配置及两个权重按原结构放入模型目录下的 Kandinsky-ImageSR-2.0/，再点「重新检测」「校验」。缺件可补全，损坏文件需移出后再补全。
 3. 打开「超分 → 超分模型 → 图片」，选 Kandinsky，添加图片后点「批量全部」。可启用 PP-OCRv3 或框选固定保护区。默认输出 *_Kandinsky_2x.png。视频档单独选择。
 
@@ -139,7 +134,7 @@
 
 - [模型管理](../../app/src/components/ModelManager.tsx) 和工具页共用 [ONNX 清单](../../app/src-tauri/src/ai/models.rs)、[独立模型清单](../../app/src-tauri/src/ai/cuda.rs) 和[硬件检测](../../app/src-tauri/src/ai/hardware.rs)。Real-ESRGAN 2× 只在磁盘保存一份。五款模型每次下载与运行时均重新读取硬件，运行时将选中卡的 UUID 传给独立进程。
 - [新模型入口](../../app/src-tauri/src/upscale/standalone.py) 从隔离目录加载固定版本，原始像素经管道传输。视频专用模型按时序分块读取 RGB，单片保持模型状态，尾帧填充后裁回实际帧数。另一路 FFmpeg 负责 NUT 时间戳与原始像素，Rust 逐帧恢复文字并校验输出长度。两路解码会增加 CPU 和读盘开销。当前不自动检测切镜。
-- [ImageSR 清单](../../app/src-tauri/src/ai/kandinsky.rs)管理五个固定文件，复用下载及校验。正式版依赖位于 Manager 的 encoder-cuda 包，源码调试可使用 %LOCALAPPDATA%\com.shadowencoder.app\kandinsky-runtime-313。列表检查解释器与包文件，实际设备和显存由[内嵌脚本](../../app/src-tauri/src/upscale/kandinsky.py)执行时确认。CUDA 进程只处理 RGB，退出后 Rust 恢复 Alpha 与保护区。
+- [ImageSR 清单](../../app/src-tauri/src/ai/kandinsky.rs)管理五个固定文件，复用下载及校验。依赖由 Manager 在本机准备。列表检查解释器与包文件，实际设备和显存由[内嵌脚本](../../app/src-tauri/src/upscale/kandinsky.py)执行时确认。CUDA 进程只处理 RGB，退出后 Rust 恢复 Alpha 与保护区。
 - [推理模块](../../app/src-tauri/src/upscale/inference.rs) 把 RGBA 的 RGB 通道转为归一化 NCHW 张量。按 256 像素分块，单侧增加 24 像素上下文，裁掉重叠后拼回图像。每个文件加载一次会话，视频各帧复用。首选 DirectML，加载或推理失败时改用 CPU。
 - [媒体模块](../../app/src-tauri/src/ai/media.rs) 复用 FFmpeg、FFprobe 和 NUT 时间戳传递。视频解码端在右边和底部留出空白，Rust 读取原像素并写回两倍尺寸的计算结果，保留帧头和时基。
 - [超分命令](../../app/src-tauri/src/upscale/mod.rs) 将输出先写入目标目录的临时子目录，成功后发布，避免覆盖原件或留下取消任务的半成品。
@@ -147,7 +142,7 @@
 <!-- starcode:section commands-cancellation -->
 ## 命令与取消
 
-「模型管理」使用 model_status、model_change_dir、model_action 和 runtime_install。模型操作只接收清单 ID 和操作名。超分页使用 upscale_status 和 upscale_run。模型下载和超分通过 model-progress 发送进度。抠图保留原命令和进度接口。
+「模型管理」使用 model_status、model_change_dir 和 model_action。模型操作只接收清单 ID 和操作名。超分页使用 upscale_status 和 upscale_run。模型下载和超分通过 model-progress 发送进度。抠图保留原命令和进度接口。
 
 所有本地推理和下载共用任务锁。cancel_ffmpeg 取消当前窗口的任务，终止 ONNX RunOptions 并停止已登记的子进程。切换目录、删除权重和安装期间禁止其他 AI 工作。
 
@@ -159,8 +154,8 @@ Kandinsky 图片任务分别显示运行环境启动、权重加载、分块增�
 ## 共享运行时与模型目录
 
 - 正式版设置在 %LOCALAPPDATA%\THE SHADOW\ShadowEncoder，开发版在 %LOCALAPPDATA%\com.shadowencoder.app.dev。优先读取 model-dir.txt，随后是 SHADOW_MATTING_MODEL_DIR 和 matting-models。首次升级沿用旧模型路径，不移动或删除文件。
-- 正式版从 SHADOW_RUNTIMES_MANIFEST 校验托管 onnx-dml 1.24.3 与同目录 DirectML.dll，检查导出的 DLL 路径。模型管理通过 shadow-manager runtime install 或 repair 安装修复，重启生效。ONNX 路径不加载旧版 1.20.1 或 Python 环境。
-- 正式版 CUDA 使用独立的 encoder-cuda 托管条目，校验路径、版本、模型源码标记和依赖，再探测 Python、Torch 与 CUDA。权重可在硬件满足要求时先行下载。运行前重新校验权重与可用显存。通用 gpu-pytorch 不参与解析。
+- 正式版从 SHADOW_RUNTIMES_MANIFEST 校验托管 onnx-dml 1.24.3 与同目录 DirectML.dll，检查导出的 DLL 路径。应用只显示状态，安装修复由 Manager 负责。ONNX 路径不加载旧版 1.20.1 或 Python 环境。
+- 正式版 CUDA 使用独立的 encoder-cuda 托管条目，校验路径、版本、清单存在性和关键依赖，再探测 Python、Torch 与 CUDA。权重可在硬件满足要求时先行下载。运行前重新校验权重与可用显存。通用 gpu-pytorch 不参与解析。
 - 下载使用 Windows 自带 curl.exe，支持 HTTPS_PROXY 或系统手动代理。校验长度和 SHA-256 后发布。RVM ResNet50 沿用上游文件长度与首次本地摘要。列表用文件大小快速检测，手动校验和推理前执行完整校验。
 
 <!-- starcode:section postprocessing-safety -->

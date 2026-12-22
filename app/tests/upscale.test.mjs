@@ -215,3 +215,16 @@ test('预设只显示对应模型的原生选项', async () => {
   assert.deepEqual(visible('hypir'), ['hypirPrompt']);
   assert.deepEqual(visible('real_esrgan_x2'), []);
 });
+
+test('Manager owns runtime preparation and the app exposes only model operations', async () => {
+  const read = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
+  const deps = JSON.parse(await read('runtime-deps.json'));
+  assert.deepEqual(deps.map(d => [d.runtimeId, d.required, d.minVersion]), [
+    ['ffmpeg', true, '9.0.0'], ['onnx-dml', false, '1.24.3'], ['encoder-cuda', false, '1.0.0'],
+  ]);
+  assert.match(await read('scripts/package-manager.mjs'), /runtime-deps\.json/);
+  for (const file of ['src/components/ModelManager.tsx', 'src/lib/desktopActions.ts',
+    'agent-cli/resources/commands.json', 'src-tauri/src/main.rs', 'src-tauri/src/ai/manager.rs']) {
+    assert.doesNotMatch(await read(file), /runtime_install|install-runtime/);
+  }
+});

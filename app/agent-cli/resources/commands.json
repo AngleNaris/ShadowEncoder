@@ -285,14 +285,6 @@
       "previewRequired": false
     },
     {
-      "name": "model install-runtime",
-      "usage": "model install-runtime",
-      "params": [],
-      "desktop": true,
-      "revision": false,
-      "previewRequired": false
-    },
-    {
       "name": "source tree",
       "usage": "source tree",
       "params": [],

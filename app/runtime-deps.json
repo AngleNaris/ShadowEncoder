@@ -1,0 +1,20 @@
+[
+  {
+    "runtimeId": "ffmpeg",
+    "required": true,
+    "minVersion": "9.0.0",
+    "purpose": "视频转码与素材探测"
+  },
+  {
+    "runtimeId": "onnx-dml",
+    "required": false,
+    "minVersion": "1.24.3",
+    "purpose": "原生 DirectML 超分推理"
+  },
+  {
+    "runtimeId": "encoder-cuda",
+    "required": false,
+    "minVersion": "1.0.0",
+    "purpose": "五款 CUDA 超分模型专用 Python 3.13 与 PyTorch 2.11.0+cu128"
+  }
+]

@@ -87,7 +87,6 @@ export function useDesktopActions(current: PresetType, switchTo: (type: PresetTy
         return ok;
       case 'model download':
       case 'model verify':
-      case 'model install-runtime':
       case 'model remove': {
         if (a) {
           const { dir, models: list } = await models();
@@ -99,8 +98,7 @@ export function useDesktopActions(current: PresetType, switchTo: (type: PresetTy
           }
         }
         void task.start(async () => {
-          if (action === 'model install-runtime') await invoke('runtime_install');
-          else await invoke('model_action', { model: a, action: action.slice(6) });
+          await invoke('model_action', { model: a, action: action.slice(6) });
         }).finally(changed);
         return ok;
       }

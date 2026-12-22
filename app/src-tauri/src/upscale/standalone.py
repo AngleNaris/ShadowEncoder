@@ -17,7 +17,7 @@ sys.stdout = sys.stderr
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "backend:native"
 if model == "recavsr":
     # -S bypasses venv discovery. Point Triton to its own Windows tools.
-    triton = Path(source) / "triton"
+    triton = Path(packages) / "triton"
     os.environ["CUDA_PATH"] = str(triton / "backends/nvidia")
     os.environ["CC"] = str(triton / "runtime/tcc/tcc.exe")
 import torch

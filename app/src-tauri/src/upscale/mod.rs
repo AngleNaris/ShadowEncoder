@@ -141,10 +141,6 @@ fn worker(root: &Path, scratch: &Path, b: &cuda::Bundle, w: usize, h: usize, sca
     };
     let mut cmd = Command::new(py.exe);
     cmd.current_dir(scratch);
-    if b.id == "recavsr" {
-        cmd.env("SHADOW_TRITON_FILE", cuda::TRITON.file)
-            .env("SHADOW_TRITON_SHA", cuda::TRITON.sha256.unwrap());
-    }
     cmd.creation_flags(0x08000000)
         .args(["-I", "-B", "-S", "-X", "utf8", "-c", script])
         .arg(py.packages)

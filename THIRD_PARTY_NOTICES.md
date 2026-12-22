@@ -29,4 +29,4 @@ Encoder and the separate Manager dependency runtime do not redistribute these fi
 | [FlashVSR+](https://github.com/OpenImagingLab/FlashVSR_Plus/tree/b515ffc6dba57fdc9ad84c66cadd87d05f27590a) | Apache-2.0 |
 | [ReCaVSR](https://github.com/kopperx/ReCaVSR/tree/304b01ea0a02e3510e93a0f136c2be76727f437c) | Apache-2.0. [Triton Windows](https://pypi.org/project/triton-windows/3.6.0.post26/) and bundled compiler tools have separate terms. |
 
-The Manager runtime carries its own LICENSE.txt, dependency inventory and package notices. It excludes the imageio-ffmpeg binary. Media processing uses Manager FFmpeg.
+ShadowEncoder does not include Python, PyTorch, torchvision, NVIDIA CUDA libraries or Triton Windows. Manager must obtain these components on the user's device from upstream after any required consent, preserve notices and check the applicable vendor terms. See [CUDA](https://docs.nvidia.com/cuda/archive/12.8.0/eula/index.html) and [cuDNN](https://docs.nvidia.com/deeplearning/cudnn/backend/v9.19.0/reference/eula.html). Media processing uses Manager FFmpeg.

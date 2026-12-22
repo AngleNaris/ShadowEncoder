@@ -36,6 +36,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("payload", type=Path)
     parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--require-triton", action="store_true", help="Require the ReCaVSR compiler extension")
     args = parser.parse_args()
     root = args.payload.resolve()
     if args.manifest:
@@ -44,6 +45,13 @@ def main():
     site = Path("Lib/site-packages")
     shared = root / "env" / site
     exe = root / "env/python.exe"
+    reca = root / "layers/recavsr" / site
+    triton = args.require_triton or (reca / "triton").exists()
+    if triton:
+        for path in ("triton_windows-3.6.0.post26.dist-info/METADATA", "triton/__init__.py",
+                     "triton/backends/nvidia/bin/ptxas.exe", "triton/runtime/tcc/tcc.exe"):
+            if not (reca / path).is_file():
+                raise ValueError(f"Missing ReCaVSR component: {path}")
     sections = dict(re.findall(r"\[([^]]+)\]\n([^\[]+)", lock))
     expected = {"env/Lib/site-packages"} | {f"layers/{k}/Lib/site-packages" for k in IMPORTS}
     if sections.keys() != expected:
@@ -51,7 +59,10 @@ def main():
     for folder, body in sections.items():
         packages = root / folder
         found = [f"{d.name}=={d.version}" for d in importlib.metadata.distributions(path=[str(packages)])]
-        if sorted(found) != sorted(body.strip().splitlines()):
+        wanted = body.strip().splitlines()
+        if packages == reca and triton:
+            wanted.append("triton-windows==3.6.0.post26")
+        if sorted(found) != sorted(wanted):
             raise ValueError(f"Dependency mismatch: {folder}")
     probe = """import sys
 sys.path[:0] = sys.argv[1:]
@@ -69,12 +80,14 @@ assert torch.cuda.is_available() and torch.cuda.is_bf16_supported(including_emul
             layer = root / "layers" / name
             local = layer / site
             paths = [local, shared] if name == "kandinsky" else [shared, local]
-            if any(layer.glob("source-*")) or (local / "kandinsky_image_sr").exists() or (local / "triton").exists():
+            if any(layer.glob("source-*")) or (local / "kandinsky_image_sr").exists() or (local != reca and (local / "triton").exists()):
                 raise ValueError(f"Unexpected model implementation or compiler in {layer}")
             if any((local / "imageio_ffmpeg/binaries").glob("*.exe")):
                 raise ValueError("Unexpected second FFmpeg")
         version = "2.5.5" if name == "kandinsky" else "2.2.6"
         code = probe + f"assert numpy.__version__ == '{version}'\n" + IMPORTS.get(name, "")
+        if name == "recavsr" and triton:
+            code += "\nimport triton"
         subprocess.run([exe, "-I", "-B", "-S", "-X", "utf8", "-c", code, *paths],
                        env=env, check=True, timeout=180)
         print(f"{name}: import OK, NumPy {version}", flush=True)
