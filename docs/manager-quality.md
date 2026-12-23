@@ -1,6 +1,6 @@
 # Manager 与 Encoder 的质量组件接口 v1
 
-2026-12-23，Windows x64 开发契约。Encoder 已实现只读发现和验证。Manager 工作项待接入，未变更线上目录。应用目录的 [runtime-deps.json](../app/runtime-deps.json) 继续生成 runtimeDeps。另将 [quality-models.json](../app/quality-models.json) 作为 Manager **受信目录配置输入**，由 Manager 代理同步到其产品目录模型选项，按 productId 和 id/version 匹配。该文件不属于运行时注册表，也不会自动随现有打包器发布。不要直接从用户可编辑的模型清单读取下载地址或运行命令。
+2026-12-23，Windows x64 开发契约。Encoder 已实现只读发现和验证。Manager 0.2.10 已提供 PQ 签名清单，DOVER++ 独立环境另行验收。应用目录的 [runtime-deps.json](../app/runtime-deps.json) 继续生成 runtimeDeps。另将 [quality-models.json](../app/quality-models.json) 作为 Manager **受信目录配置输入**，由 Manager 代理同步到其产品目录模型选项，按 productId 和 id/version 匹配。该文件不属于运行时注册表，也不会自动随现有打包器发布。不要直接从用户可编辑的模型清单读取下载地址或运行命令。
 
 ## 运行环境与组件边界
 
@@ -38,11 +38,11 @@ Manager 以实际 Library 路径为准，模型路径相对 Library 根的布局
 
 ## Manager 实施清单
 
-1. 解析目录，两项均选装。按 artifact 展示实际文件及完整 SHA-256。buildInputs 仅供隔离构建。PQ 当前 `url=null`、`delivery=verified-local-import`，显示“选择已验证 ONNX”，禁用在线下载。不得用 Meta 的原始权重 URL 冒充图下载地址。
-2. PQ 发布前按[转换流程](modules/quality.md)复现精度和摘要，审核 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 及第三方通知。提供 [NOTICE](modules/quality-notices.txt) 和变更说明。经授权后再在签名目录填不可变 HTTPS URL、NOTICE 地址及校验值，切换 delivery 为 `managed-download`、managerRedistribution 为 true。当前两项均未开放 Manager 再分发。图内容变化须升版本、更新 Encoder 白名单并重验，不覆盖 fp32-v1。
+1. 解析目录，两项均选装。按 artifact 展示实际文件及完整 SHA-256。buildInputs 仅供隔离构建。[PQ fp32-v1 正式目录](https://github.com/AngleNaris/shadowsreleases/releases/tag/model-audiobox-pq-fp32-v1)已启用 `managed-download`。验签时使用原始文件，目录 SHA-256 为 `7eed64a0a52d5cf4fed55e39486bcd096bd1f715b0ab0e33b2331b75a6d55de1`。本仓库副本另含 DOVER 的 `externalRecipe` 与 `externalRuntimeOptions`，禁止复用上游签名。Manager 独立内嵌配方，按模型 ID 和版本关联。
+2. PQ 发布前按[转换流程](modules/quality.md)复现精度和摘要，审核 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 及第三方通知。提供 [NOTICE](modules/quality-notices.txt) 和变更说明。目前仅 PQ 的转换件和声明允许按已签目录分发，DOVER++ 仍限上游或用户自备。图内容变化须升版本、更新 Encoder 白名单并重验，不覆盖 fp32-v1。
 3. 在同卷暂存，限制大小，按固定摘要验证后缓存。按摘要复用前复验，连同通知落入版本目录，完成自检后原子替换清单。取消、断网、损坏时保留上个已验版本。修复先复验同版缓存，再按许可重取或请求离线文件。旧构建回滚时恢复对应旧版清单和通知。运行中不替换已注入文件。
 4. 移除先停止导出、清单移除该键并重启，等无消费者再清理 Manager 自有无引用版本和缓存。不碰 Encoder 手动导入、历史报告或原始素材。独立工具许可撤销时停止该工具入口。
-5. 联调覆盖空清单、单变量、仅清单、冲突、篡改、撤销、断网修复、回滚和删除。用[合成矩阵](verification/quality-comparison-20261223.md)复验 PQ 和独立导入。当前只测过 Encoder 与模拟注入，尚未验证 Manager 下载或安装 UI。
+5. 联调覆盖空清单、单变量、仅清单、冲突、篡改、撤销、断网修复、回滚和删除。用[合成矩阵](verification/quality-comparison-20261223.md)复验 PQ 和独立导入。独立工具测试与正式签发须分开记录。
 
 ## DOVER++ Technical 1.0.0 独立工具
 

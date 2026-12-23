@@ -40,7 +40,7 @@ FFmpeg 全轨诊断使用原始采样率和声道做响度、真峰、动态、�
 
 ## Audiobox PQ 构建与修复
 
-[Meta 官方权重](https://huggingface.co/facebook/audiobox-aesthetics/tree/9b1dd8e5df9af7216e836a98974fe3b82c56ded6)及[署名、修改和许可声明](quality-notices.txt)。项目尚未托管转换件。只在隔离构建环境执行以下步骤，客户端不需要 Python。Windows x64、CPython 3.12、依赖见 [requirements.txt](../../scripts/quality/requirements.txt)。
+[Meta 官方权重](https://huggingface.co/facebook/audiobox-aesthetics/tree/9b1dd8e5df9af7216e836a98974fe3b82c56ded6)及[署名、修改和许可声明](quality-notices.txt)。[Manager 已提供签名的转换件目录](https://github.com/AngleNaris/shadowsreleases/releases/tag/model-audiobox-pq-fp32-v1)，也支持原同摘要离线件。只在隔离构建环境执行以下步骤，客户端不需要 Python。Windows x64、CPython 3.12、依赖见 [requirements.txt](../../scripts/quality/requirements.txt)。
 
 1. 在独立空目录准备虚拟环境，安装上表锁定版本。人工审阅 [Meta 固定提交](https://github.com/facebookresearch/audiobox-aesthetics/tree/2618e9d451b456e9328b39495b5e6234678aa550)，将[对应归档](https://codeload.github.com/facebookresearch/audiobox-aesthetics/zip/2618e9d451b456e9328b39495b5e6234678aa550)保存为 `meta.zip`。以下 `$repo` 表示仓库绝对路径。
 2. 确认许可后用 `python "$repo/scripts/quality/export_pq.py" --fetch-weights --accept-cc-by-4.0` 获取官方配置和权重。也可将已校验的原件放在当前目录。下载只用 HTTPS，临时文件通过长度与哈希校验后替换。
@@ -84,4 +84,4 @@ ffmpeg -f lavfi -i 'sine=frequency=880:duration=2:sample_rate=44100' -f lavfi -i
 - 音频 160000 与 32000 个有效采样点分别得到 7.091374 和 7.058657，合计 7.08592，用时 3.251 s。官方浮点实现同 PCM 得 7.085921，改用官方重采样得 7.091584。导出四窗 MAE 0.00000453、P95 0.00000801、最大 0.00000858，无排序翻转。双音轨样本有声轨 7.56770，静音轨缺测。
 - 首文件扫描含视频结果核验共 3.728 s。整个 Rust 测试含模型导入复验、缓存和第二个样本共 9.24 s，峰值工作集 693 MiB。Windows 每 50 ms 采集主进程工作集，不含 FFmpeg 子进程。以上均为单次小样，不能推断长片性能、跨域有效性或发布等级。
 
-发布前还需按母版做目标域盲测及校准，补测长片、P50/P95、跨设备一致性和真实离线升级，复核许可证后再决定转换件托管。当前不提供 FR VMAF、ViSQOL、自动跨版本配对或质量门禁。无需新增 Manager runtimeDep。
+将评分用于自动放行前，还需按母版做目标域盲测及校准，并补测长片、P50/P95 和跨设备一致性。当前不提供 FR VMAF、ViSQOL、自动跨版本配对或质量门禁。无需新增 Manager runtimeDep。

@@ -12,11 +12,16 @@
         "onnx-dml"
       ],
       "required": false,
-      "delivery": "verified-local-import",
-      "managerRedistribution": false,
+      "delivery": "managed-download",
+      "managerRedistribution": true,
+      "notice": {
+        "url": "https://github.com/AngleNaris/shadowsreleases/releases/download/model-audiobox-pq-fp32-v1/pq-fp32-v1.NOTICE.txt",
+        "bytes": 2053,
+        "sha256": "361e23530828a62c52186001d09eaf59b1ef3fdedf77cdef269bbc60b9711824"
+      },
       "artifact": {
         "filename": "pq.onnx",
-        "url": null,
+        "url": "https://github.com/AngleNaris/shadowsreleases/releases/download/model-audiobox-pq-fp32-v1/pq-fp32-v1.onnx",
         "bytes": 387602601,
         "sha256": "72f3cc04d2b371632f9aba6cd802fb59051043578bb4e99af882c214804369a2"
       },

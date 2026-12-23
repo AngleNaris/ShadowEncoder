@@ -175,14 +175,25 @@ fn quality_catalog_matches_pinned_artifacts() {
     let pq = models.iter().find(|m| m["id"] == "audiobox-pq").unwrap();
     assert_eq!(pq["artifact"]["sha256"], audio::GRAPH);
     assert_eq!(pq["artifact"]["bytes"], 387602601);
-    assert_eq!(pq["artifact"]["url"], Value::Null);
+    assert_eq!(pq["delivery"], "managed-download");
+    assert_eq!(pq["managerRedistribution"], true);
+    let release =
+        "https://github.com/AngleNaris/shadowsreleases/releases/download/model-audiobox-pq-fp32-v1";
+    assert_eq!(pq["artifact"]["url"], format!("{release}/pq-fp32-v1.onnx"));
+    assert_eq!(
+        pq["notice"]["url"],
+        format!("{release}/pq-fp32-v1.NOTICE.txt")
+    );
+    let notice = include_bytes!("../../../../docs/modules/quality-notices.txt");
+    assert_eq!(pq["notice"]["bytes"], notice.len());
+    assert_eq!(pq["notice"]["sha256"], sha(notice));
     let video = models
         .iter()
         .find(|m| m["id"] == "dover-plus-plus-technical")
         .unwrap();
     assert_eq!(video["artifact"]["sha256"], video::WEIGHT);
     assert_eq!(video["export"], Value::Null);
-    assert!(models.iter().all(|m| m["managerRedistribution"] == false));
+    assert_eq!(video["managerRedistribution"], false);
 }
 
 #[test]
