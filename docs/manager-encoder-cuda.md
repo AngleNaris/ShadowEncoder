@@ -1,6 +1,6 @@
-# ShadowEncoder 2.3.1 与 Manager 的本机环境准备约定（待联调）
+# ShadowEncoder 2.3.1 与 Manager 的本机环境准备约定
 
-暂停签发。禁止上传 d35cbcb0…、24eb6a57…、其分片及旧交接包。应用 19619ab8… 已过期。不要在 shadowsreleases 新建携带 PyTorch/CUDA 二进制的运行时 Release。不能通过删除两项 DLL 推定其余组件可再分发。Manager 0.2.7 的托管包解析可复用，仍需实现本机准备流程。新流程验收并再次确认后才可签发。
+[2.3.1 已于 2026-12-22 发布](https://github.com/AngleNaris/ShadowEncoder/releases/tag/v2.3.1)。以下限制继续适用于历史测试包。禁止上传 d35cbcb0…、24eb6a57…、其分片及旧交接包。应用 19619ab8… 已过期。不要在 shadowsreleases 新建携带 PyTorch/CUDA 二进制的运行时 Release。不能通过删除两项 DLL 推定其余组件可再分发。2.3.1 的安装说明要求使用 Manager 0.2.8 或更新版本。此运行时仅用于超分，质量评测的独立环境见[单独契约](manager-quality.md)。
 
 ## 安装、升级与修复
 

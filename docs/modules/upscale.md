@@ -63,7 +63,7 @@
 <!-- starcode:section goals -->
 # Windows 本地图片和视频超分
 
-> **2.3.1 候选版**恢复 5 款 CUDA 模型。通过 Manager 安装可选的 [Encoder CUDA 1.0.0](../manager-encoder-cuda.md)，再按需下载上游实现与权重。已有权重可点「补全」。HYPIR 仅供非商业使用，使用前请核对[授权范围](../../THIRD_PARTY_NOTICES.md)。运行时由 Manager 统一准备。Real-ESRGAN 和自动文字保护使用独立的 ONNX Runtime DirectML 1.24.3。两种环境分别检测。
+> **2.3.1** 恢复 5 款 CUDA 模型。通过 Manager 安装可选的 [Encoder CUDA 1.0.0](../manager-encoder-cuda.md)，再按需下载上游实现与权重。已有权重可点「补全」。HYPIR 仅供非商业使用，使用前请核对[授权范围](../../THIRD_PARTY_NOTICES.md)。运行时由 Manager 统一准备。Real-ESRGAN 和自动文字保护使用独立的 ONNX Runtime DirectML 1.24.3。两种环境分别检测。
 
 
 点击左上角应用图标进入「应用设置 → 模型管理」，也可以从超分、抠图的「运行环境」标题栏直接进入。左侧导航项固定为 52 像素，窗口较矮时可以滚动。

@@ -1,3 +1,5 @@
 scripts/quality/independent_technical.py text eol=lf
 docs/modules/dover-notices.txt text eol=lf
 app/dover-runtime.json text eol=lf
+app/quality-models.json text eol=lf
+app/runtime-deps.json text eol=lf

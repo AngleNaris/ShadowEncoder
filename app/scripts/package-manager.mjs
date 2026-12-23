@@ -126,7 +126,7 @@ try {
     schemaVersion: 1, kind: 'app', distribution: 'manager', id: pkg.name, version, tag: 'v' + version,
     arch: 'x64', platform: 'windows', buildCommit: gitHead, buildDirty: false,
     builtAt: meta.builtAt, preEncrypted: false,
-    releaseNotes: '环境状态与模型下载分开显示。FFmpeg、DirectML 和可选的 Encoder CUDA 由 THE SHADOW Manager 统一准备。五款 CUDA 超分模型需在 Manager 完成官方依赖配置后使用，模型代码和权重按需获取。HYPIR 限非商业使用。',
+    releaseNotes: '新增音画质量抽检、FFmpeg 诊断和报告。Audiobox PQ 在本机运行，DOVER++ Technical 限独立非商业工具生成并手动导入结果。模型与可选环境按需准备，评分仅供人工复核。',
     runtimeDeps: JSON.parse(readFileSync(resolve(appRoot, 'runtime-deps.json'), 'utf8')),
     packages: [{ packageId, label, packageVersion, required, unpackedSize, archiveFilename, archiveSha256, parts }],
   };

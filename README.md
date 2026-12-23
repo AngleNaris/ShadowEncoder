@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/AngleNaris/ShadowEncoder/releases/tag/v2.3.0"><strong>v2.3.0 发布说明</strong></a>
+  <a href="https://github.com/AngleNaris/ShadowEncoder/releases/tag/v2.3.1"><strong>v2.3.1 发布说明</strong></a>
   &nbsp;·&nbsp;
   <a href="#这是什么">产品能力</a>
   &nbsp;·&nbsp;
@@ -114,9 +114,9 @@ shadowencoder-cli help
 
 ## 安装或升级到 v2.3.0
 
-[2.3.1 候选版](docs/releases/v2.3.1.md) 恢复了五款 CUDA 超分模型，需配合 Manager 专用运行时，尚未发布。下文安装说明适用于已发布的 2.3.0。
+[2.3.1](docs/releases/v2.3.1.md) 已发布，恢复了五款 CUDA 超分模型。[2.3.2 变更说明](docs/releases/v2.3.2.md)介绍新增的音画质量抽检。可安装版本以 Manager 已验签的稳定目录为准。
 
-1. 使用 [THE SHADOW Manager](https://github.com/AngleNaris/shadowsreleases/releases/tag/manager-v0.2.6) 刷新官方目录。Windows x64 正式版仅由 Manager 安装和更新。
+1. 使用 [THE SHADOW Manager](https://github.com/AngleNaris/shadowsreleases/releases/tag/manager-v0.2.10) 刷新官方目录。Windows x64 正式版仅由 Manager 安装和更新。
 2. 在「运行环境」安装 **FFmpeg 9.0.0** 并选择托管来源。旧绑定若指向 Encoder 2.2.9 的安装目录，请先切换。需要 AI 的用户同时安装 **ONNX Runtime DirectML 1.24.3**。
 3. 在应用页安装或更新 ShadowEncoder，从 Manager 启动。应用内检查更新会读取 Manager 验签后的目录。GitHub Release 的 ZIP 供 Manager 使用。
 
@@ -124,7 +124,7 @@ shadowencoder-cli help
 
 ## 自己构建
 
-准备 Windows MSVC、Rust、Node、mpv/win/64 开发库、[匹配的 FFmpeg 与 FFprobe](docs/ffmpeg.md)。开发用 app\dev-tauri.bat。干净工作树中在 app 目录执行 npm ci，再在仓库根目录运行 .\scripts\release.ps1。脚本调用 npm run package:manager，自动发现 Manager 安装目录下的 shadow-pack，产物位于 dist-release/v2.3.1/manager。可通过 SHADOW_PACK_EXE 显式指定工具路径。
+准备 Windows MSVC、Rust、Node、mpv/win/64 开发库、[匹配的 FFmpeg 与 FFprobe](docs/ffmpeg.md)。开发用 app\dev-tauri.bat。干净工作树中在 app 目录执行 npm ci，再在仓库根目录运行 .\scripts\release.ps1。脚本调用 npm run package:manager，自动发现 Manager 安装目录下的 shadow-pack，产物位于 dist-release/v2.3.2/manager。可通过 SHADOW_PACK_EXE 显式指定工具路径。
 
 ## 许可
 
