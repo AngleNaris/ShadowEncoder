@@ -10,7 +10,7 @@
   "required": false,
   "managerRedistribution": false,
   "nonCommercialOnly": true,
-  "releaseEnabled": false,
+  "releaseEnabled": true,
   "confirmation": "dover-nc-v1",
   "revision": "f1ddc96215bc7fbcf8f315c65d47905f339c3419",
   "python": {

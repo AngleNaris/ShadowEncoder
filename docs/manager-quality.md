@@ -46,7 +46,7 @@ Manager 以实际 Library 路径为准，模型路径相对 Library 根的布局
 
 ## DOVER++ Technical 1.0.0 独立工具
 
-[机器可读配方](../app/dover-runtime.json) · [声明](modules/dover-notices.txt) · [验证记录](verification/quality-gpu-20261223.md)。这是受信目录的输入。`releaseEnabled=false` 表示仅供隔离验收，尚未放行正式目录。保留模型条目的 `externalRuntime` 为 CPU 缺省值，`externalRuntimeOptions` 对应配方 profiles。Manager 从已签名产品配置读取配方及两个第一方资源的摘要，安装后不可从用户清单扩展命令。
+[机器可读配方](../app/dover-runtime.json) · [声明](modules/dover-notices.txt) · [验证记录](verification/quality-gpu-20261223.md)。这是受信目录的输入。`releaseEnabled=true` 允许在 Manager 正式配置候选中启用。须从受信配置读取并核对新配方摘要，独立验收和签发后方可上架。调试锁仅供历史复核，见[联测记录](verification/quality-manager-20261223.md)。保留模型条目的 `externalRuntime` 为 CPU 缺省值，`externalRuntimeOptions` 对应配方 profiles。Manager 从已签名产品配置读取配方及两个第一方资源的摘要，安装后不可从用户清单扩展命令。
 
 | 独立 runtimeId | 运行环境 | 上游文件字节，不含权重和第一方资源 |
 | --- | --- | ---: |
