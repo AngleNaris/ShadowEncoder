@@ -196,7 +196,7 @@ fn io_sink() -> std::io::Sink {
     std::io::sink()
 }
 
-fn copy_hash(
+pub(crate) fn copy_hash(
     mut src: impl Read,
     mut dest: impl Write,
     expected: u64,

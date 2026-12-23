@@ -113,7 +113,7 @@ pub(super) fn cancel_for(window: &str) -> bool {
     }
 }
 
-fn model_base() -> Result<PathBuf> {
+pub(crate) fn model_base() -> Result<PathBuf> {
     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("缺少 LOCALAPPDATA")?);
     let dir = if cfg!(debug_assertions) {
         root.join("com.shadowencoder.app.dev")

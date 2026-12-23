@@ -21,6 +21,7 @@ pub async fn model_status(window: tauri::Window) -> Result<Value> {
             .collect::<Vec<_>>();
         entries.splice(1..1, cuda::entries(&dir));
         Ok(json!({
+            "quality": crate::quality::component_status(&dir)?,
             "models": entries, "dir": dir, "gpu": gpu, "runtime": runtime::runtime_path(),
             "directml": matches!(state, Ok(true)) && gpu.is_some(), "error": state.err()
         }))

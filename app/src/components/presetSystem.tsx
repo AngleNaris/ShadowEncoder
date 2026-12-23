@@ -188,6 +188,7 @@ export const PRESET_SCHEMAS: Record<Exclude<PresetType, 'encode'>, FieldDef[]> =
     ...OUTPUT_PRESET_FIELDS,
   ],
   check: [
+    choice('qualityMode', '检测模式', 'off', { off: '编码规范', scan: '音画质量抽检' }),
     { key: 'refEncPresetId', label: '编码规范预设', kind: 'text', default: '' },
     { key: 'fpsTol', label: '帧率容差', kind: 'number', min: 0, max: 10, step: 0.1, default: 0.5 },
     { key: 'recursive', label: '目录递归扫描', kind: 'checkbox', default: true },
@@ -868,7 +869,7 @@ const GENERIC_PRESET_GROUPS: Partial<Record<PresetType, GenericPresetGroupSpec[]
     { id: 'compand', title: '动态压缩 (Compand)', rowIds: ['field-cpTh', 'field-cpGain'], toggleKey: 'tpOn' },
   ],
   check: [
-    { id: 'reference', title: '编码规范参照', rowIds: ['reference-encode-preset'] },
+    { id: 'reference', title: '检测模式与参照', rowIds: ['field-qualityMode', 'reference-encode-preset'] },
     { id: 'rules', title: '检测规则', rowIds: ['field-fpsTol'], checkboxKeys: ['recursive', 'blackDetect'] },
   ],
   alpha: [
@@ -964,8 +965,9 @@ function GenericPresetBuilder({ type, ctx, initial, fieldOptions }: {
   const onCopy = () => { if (editingId) { setEditingId(null); setName((n) => (n ? `${n} 副本` : '副本')); } };
   const onDelete = () => { if (editingId) { ctx.onRemove(editingId); onNew(); } };
   const onSave = () => {
-    if (editingId) ctx.onUpdate(editingId, { ...form, name });
-    else ctx.onSaveNew({ ...form, name });
+    const values = type === 'check' && form.qualityMode === 'scan' ? { ...form, refEncPresetId: '' } : form;
+    if (editingId) ctx.onUpdate(editingId, { ...values, name });
+    else ctx.onSaveNew({ ...values, name });
   };
 
   // 打开弹窗时重置为「新建」状态
@@ -985,7 +987,7 @@ function GenericPresetBuilder({ type, ctx, initial, fieldOptions }: {
     .filter((d) => isPresetUiFieldVisible(uiType, d.key, form))
     .filter((d) => !customRenderedKeys.has(d.key));
   const fieldRows: ui.AnimatedFieldRow[] = [];
-  if (type === 'check') {
+  if (type === 'check' && form.qualityMode !== 'scan') {
     fieldRows.push({
       id: 'reference-encode-preset',
       content: (
@@ -1221,7 +1223,7 @@ function GenericPresetBuilder({ type, ctx, initial, fieldOptions }: {
           ) : (
             <>
               {section.rows.length > 0 && <ui.AnimatedFieldGrid rows={section.rows} />}
-              {section.checkboxKeys?.map((key) => (
+              {section.checkboxKeys?.filter(key => isPresetUiFieldVisible(uiType, key, form)).map((key) => (
                 <ui.Checkbox key={key} checked={!!form[key]} onChange={(value) => set(key, value)}>
                   {key === 'recursive' ? '目录递归扫描' : '启用中间黑帧检测'}
                 </ui.Checkbox>

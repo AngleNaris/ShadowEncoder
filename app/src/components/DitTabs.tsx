@@ -22,6 +22,7 @@ import {
   type TranscodeBatchResult,
 } from '../lib/ffmpeg';
 import { useFileList } from '../lib/fileListContext';
+import { scanQuality } from '../lib/quality';
 import {
   DEFAULT_OUTPUT_FORM,
   TemplateEditor,
@@ -854,6 +855,12 @@ function workflowValidationIssues(
       issues.push('截取节点缺少关联的转码预设');
     }
     if (node.kind === 'check') {
+      if (preset.params.qualityMode === 'scan') {
+        if (definition.graph.edges.some(e => e.source === node.id && ['success', 'failed'].includes(e.sourcePort))) {
+          issues.push('音画质量抽检只出报告，不能连接合格或失败分流');
+        }
+        return;
+      }
       const referenceId = String(preset.params.refEncPresetId || '');
       if (referenceId && !presets.transcode.some((item) => item.id === referenceId)) {
         issues.push(`检测预设“${preset.name}”引用的转码规范不存在`);
@@ -994,6 +1001,16 @@ async function runWorkflowAction(
         }
       }
       report.push(`${label}完成 ${passed.size}，失败 ${failed.length}`);
+    } else if (node.kind === 'check' && preset.params.qualityMode === 'scan') {
+      const results = await scanQuality(assets.map(a => a.path), preset.params.recursive !== false);
+      successful.push(...assets);
+      report.push('音画质量抽检 · 未分级，待复核');
+      for (const r of results) {
+        report.push([r.path.split(/[\\/]/).pop(), r.summary, r.reportPath].filter(Boolean).join(' · '));
+      }
+      appendWorkflowOutputs(state, results.flatMap(r => r.reportPath ? [r.reportPath] : []));
+      report.forEach(line => workflowLog(task, line));
+      return { media: { type: 'media', assets: successful }, report: { type: 'report', entries: report } };
     } else {
       const params: any = preset.params;
       const reference = presets.transcode.find((item) => item.id === params.refEncPresetId);

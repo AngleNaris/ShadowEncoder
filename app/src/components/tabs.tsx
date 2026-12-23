@@ -3,6 +3,8 @@ import React, { useRef, useState, useEffect, useLayoutEffect, useCallback, React
 import { createPortal } from 'react-dom';
 import * as ui from './ui';
 import { ResizeHandle } from './ResizeHandle';
+import { qualityResult, scanQuality, type QualityReport } from '../lib/quality';
+import { QualityResults } from './QualityReport';
 import VideoPlayer, { VideoPlayerHandle, CropRectResult } from './VideoPlayer';
 import {
   getVideoInfo, remapCrop, screenshotFrame, exportGif, exportWebp, exportImageSequence, exportSegment,
@@ -2532,7 +2534,7 @@ export function MixTab() {
 
 /* ========================= 检测 ========================= */
 
-export function CheckTab() {
+export function CheckTab({ onManageModels, onQualityMode }: { onManageModels: () => void; onQualityMode?: (scan: boolean) => void }) {
   const fl = useFileList();
   const t = useTaskRunner();
   const media = useActiveMedia(fl.activePath, false);
@@ -2540,12 +2542,17 @@ export function CheckTab() {
   const [fpsTol, setFpsTol] = useState(0.5);
   const [recursive, setRecursive] = useState(true);
   const [blackDetect, setBlackDetect] = useState(true);
+  const [qualityMode, setQualityMode] = useState('off');
+  const [reports, setReports] = useState<QualityReport[]>([]);
+  const scan = qualityMode === 'scan';
+  useEffect(() => { onQualityMode?.(scan); }, [scan, onQualityMode]);
   // 所选编码规范预设（对照用，来自转码预设列表）
   const encPresets = usePresets('encode');
   const [refEncId, setRefEncId] = useState<string | null>(null);
   const refEnc = encPresets.presets.find((p) => p.id === refEncId) ?? null;
 
   const applyCheck = (params: any) => {
+    setQualityMode(params.qualityMode ?? 'off');
     if (params.fpsTol != null) setFpsTol(params.fpsTol);
     if (params.recursive != null) setRecursive(params.recursive);
     if (params.blackDetect != null) setBlackDetect(params.blackDetect);
@@ -2560,7 +2567,17 @@ export function CheckTab() {
     refEncFps: refEnc.params?.fps || 0,
   } : {};
 
+  const showReports = useCallback((results: QualityReport[]) => {
+    setReports(results);
+    setResultView('preview');
+    t.setDetail(`质量抽检 · ${results.length} 项待复核`);
+    return qualityResult(results);
+  }, [setResultView, t.setDetail]);
   const runPaths = (targets: string[]) => t.start(async () => {
+    if (scan) {
+      showReports(await scanQuality(targets, recursive));
+      return;
+    }
     const files = await resolveTaskMediaFiles(fl.resolveLeafPaths, targets, isVideoPath, t.appendLog);
     if (t.isCancelled() || files.length === 0) return;
     const expW = refEnc?.params?.scaleW || 0;
@@ -2582,6 +2599,11 @@ export function CheckTab() {
       'check',
     );
     const params: any = preset.params ?? {};
+    if (params.qualityMode === 'scan') {
+      if (t.isCancelled()) throw new Error('任务已取消');
+      setQualityMode('scan');
+      return showReports(await scanQuality(agentTask.inputPaths, params.recursive !== false));
+    }
     const referenceId = String(params.refEncPresetId || '');
     const reference = referenceId
       ? requireAgentPreset(agentTask.presetSnapshots, referenceId, '检测引用的转码', 0, 'encode')
@@ -2609,15 +2631,23 @@ export function CheckTab() {
     const detail = `通过 ${summary.pass}，警告 ${summary.pass_with_warnings}，失败 ${summary.fail}`;
     t.setDetail(detail);
     return { outputPaths: [], detail };
-  })), [fl.resolveLeafPaths, t.appendLog, t.setDetail, t.setFail, t.setPass, t.start]);
+  })), [fl.resolveLeafPaths, showReports, t.appendLog, t.setDetail, t.setFail, t.setPass, t.start]);
 
   return (
     <ToolWorkspace
       params={
         <>
-          <PresetManager type="check" onApply={applyCheck} initialValues={{ fpsTol, recursive, blackDetect, refEncPresetId: refEncId ?? '' }}
-            currentParams={{ fpsTol, recursive, blackDetect, refEncPresetId: refEncId ?? '' }} summaryParams={{ ...encRef }} />
-          <ui.ParamGroup title="编码规范参照">
+          <PresetManager type="check" onApply={applyCheck} initialValues={{ qualityMode, fpsTol, recursive, blackDetect, refEncPresetId: scan ? '' : refEncId ?? '' }}
+            currentParams={{ qualityMode, fpsTol, recursive, blackDetect, refEncPresetId: scan ? '' : refEncId ?? '' }} summaryParams={{ ...encRef }} />
+          <SegmentedSwitch ariaLabel="检测模式" value={qualityMode} onChange={setQualityMode} disabled={t.running}
+            options={[{ value: 'off', label: '编码规范' }, { value: 'scan', label: '音画质量抽检' }]} />
+          {scan ? <ui.ParamGroup title="本地评测">
+            <p>画质 · DOVER++ Technical<br />仅导入独立非商业工具的结果。</p>
+            <p>音质 · Audiobox PQ<br />16 kHz 单声道，最多 12 个十秒窗。声像和 8 kHz 以上频段不计入 PQ。</p>
+            <p>缺测保留 FFmpeg 诊断，原分待复核。</p>
+            <ui.Checkbox checked={recursive} onChange={setRecursive} disabled={t.running}>目录递归扫描</ui.Checkbox>
+            <ui.Button onClick={onManageModels} disabled={t.running}>模型管理与许可</ui.Button>
+          </ui.ParamGroup> : <><ui.ParamGroup title="编码规范参照">
             <ui.FieldGrid>
               <ui.FieldLabel>对照预设</ui.FieldLabel>
               <ui.ComboBox
@@ -2636,7 +2666,7 @@ export function CheckTab() {
             </ui.FieldGrid>
             <ui.Checkbox checked={recursive} onChange={setRecursive} disabled={t.running}>目录递归扫描</ui.Checkbox>
             <ui.Checkbox checked={blackDetect} onChange={setBlackDetect} disabled={t.running}>启用中间黑帧检测</ui.Checkbox>
-          </ui.ParamGroup>
+          </ui.ParamGroup></>}
         </>
       }
       actions={
@@ -2644,14 +2674,19 @@ export function CheckTab() {
           running={t.running}
           selectedCount={fl.selectedCount}
           totalCount={fl.totalCount}
-          onSelected={() => runPaths(fl.selectedPaths)}
-          onAll={() => runPaths(fl.allPaths)}
+          onSelected={() => runPaths(scan ? fl.selectedSourcePaths : fl.selectedPaths)}
+          onAll={() => runPaths(scan ? fl.paths : fl.allPaths)}
           onStop={t.cancel}
         />
       }
       resultHeader={<ResultViewProgress value={resultView} onChange={setResultView} progress={t.progress} detail={t.detail} eta={t.eta} pass={t.pass} fail={t.fail} running={t.running} />}
-      resultTitle={<ResultViewTitle value={resultView} logs={t.logs.length} running={t.running} />}
-      result={<ResultViewContent value={resultView} logs={t.logs} preview={<VideoPlayer src={media.src} filePath={media.path} cropEnabled={false} controlsDisabled={t.running} />} />}
+      resultTitle={scan && reports.length && resultView === 'preview' ? <span className="se-panel-title">质量报告</span> : <ResultViewTitle value={resultView} logs={t.logs.length} running={t.running} />}
+      result={<ResultViewContent value={resultView} logs={t.logs} preview={scan && reports.length ? <QualityResults reports={reports} busy={t.running}
+        rerun={(r, event) => void t.start(async () => {
+          const ids = r.tracks.flatMap(track => (track.events ?? []).filter(e => e.id === event?.id ? !e.confirmed : e.confirmed).map(e => e.id));
+          const [updated] = await scanQuality([r.path], false, event ? { asset: r.asset, ids } : undefined, true);
+          showReports(reports.map(x => x.path === r.path ? updated : x));
+        })} /> : <VideoPlayer src={media.src} filePath={media.path} cropEnabled={false} controlsDisabled={t.running} />} />}
     />
   );
 }

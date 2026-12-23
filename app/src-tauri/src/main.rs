@@ -1,6 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_ipc;
+#[cfg(windows)]
+mod quality;
+#[cfg(not(windows))]
+mod quality {
+    #[tauri::command]
+    pub async fn scan_quality() -> Result<(), String> {
+        Err("未测 · 本地质量评测目前仅支持 Windows x64，请使用 Manager 中的 Windows 运行环境".into())
+    }
+}
 mod alpha;
 #[cfg(windows)]
 mod ai;
@@ -4459,6 +4468,11 @@ fn get_video_info_blocking(path: String) -> Result<Value, String> {
 /// 前端文件/文件夹选择：rfd 现代系统对话框（与 OpenFileDialog 同风格，支持多选）
 /// 多文件时以换行拼接返回；目录返回单路径。
 fn pick_path_blocking(kind: String) -> Result<Option<String>, String> {
+    if matches!(kind.as_str(), "onnx" | "json") {
+        return Ok(rfd::FileDialog::new().set_title("导入质量评测文件")
+            .add_filter("评测文件", &[kind.as_str()]).pick_file()
+            .map(|p| p.to_string_lossy().into_owned()));
+    }
     if kind == "dir" {
         let folder = rfd::FileDialog::new().set_title("选择文件夹").pick_folder();
         Ok(folder.map(|p| {
@@ -6835,6 +6849,9 @@ fn main() {
             transcode,
             mix,
             check,
+            quality::scan_quality,
+            #[cfg(windows)]
+            quality::quality_component,
             dit_backup,
             get_video_info,
             pick_path,

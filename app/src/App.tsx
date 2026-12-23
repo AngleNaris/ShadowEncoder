@@ -42,7 +42,7 @@ type TabDef = {
   label: string;
   desc: string;
   icon: React.ReactNode;
-  Comp: React.ComponentType<{ onManageModels: () => void }>;
+  Comp: React.ComponentType<{ onManageModels: () => void; onQualityMode?: (scan: boolean) => void }>;
   acceptsFile?: (path: string) => boolean;
 };
 
@@ -58,7 +58,7 @@ const TABS: TabDef[] = [
   { key: "matting", label: "抠图", desc: "本地 DirectML 人像与通用主体去背景，支持透明与拆解输出", icon: <IconMatting size={20} />, Comp: MattingTab, acceptsFile: isMattingSupportedPath },
   { key: "alpha", label: "透明通道", desc: "双向合成透明视频与拆解 RGB / Alpha（独立双视频或四方向拼接）", icon: <IconAlpha size={20} />, Comp: AlphaTab, acceptsFile: isVideoPath },
   { key: "mix", label: "混音", desc: "EBU R128 响度标准化与动态压缩", icon: <IconMix size={20} />, Comp: MixTab, acceptsFile: isAudioVisualPath },
-  { key: "check", label: "检测", desc: "校验分辨率、帧率、黑帧等规格", icon: <IconCheckShield size={20} />, Comp: CheckTab, acceptsFile: isVideoPath },
+  { key: "check", label: "检测", desc: "校验编码规范或抽检音画质量", icon: <IconCheckShield size={20} />, Comp: CheckTab, acceptsFile: isVideoPath },
   { key: "dit-backup", label: "备份", desc: "多目标素材备份、移动与 MD5 完整性校验", icon: <IconFolder size={20} />, Comp: DitBackupTab },
   { key: "dit-workflow", label: "流程", desc: "串行编排备份、转码、混音与检测", icon: <IconList size={20} />, Comp: DitWorkflowTab },
 ];
@@ -489,6 +489,7 @@ function SharedFilesColumn({ disabled = false, acceptsFile }: {
 
 function AppShell() {
   const [tab, setTab] = useState(0);
+  const [qualityScan, setQualityScan] = useState(false);
   const renderedTab = useDeferredValue(tab);
   const [visitedTabs, setVisitedTabs] = useState(() => new Set([0]));
   const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(null);
@@ -843,7 +844,7 @@ function AppShell() {
             className="se-col-files"
             style={{ flex: `0 0 ${wFiles}px`, width: wFiles, minWidth: wFiles }}
           >
-            <SharedFilesColumn disabled={task.running} acceptsFile={TABS[renderedTab].acceptsFile} />
+            <SharedFilesColumn disabled={task.running} acceptsFile={TABS[renderedTab].key === 'check' && qualityScan ? isAudioVisualPath : TABS[renderedTab].acceptsFile} />
           </div>
           <ResizeHandle onDelta={resizeFiles} />
           <div className="se-col-tool">
@@ -854,7 +855,7 @@ function AppShell() {
               return (
                 <div className="se-tab-surface" hidden={!active} key={item.key}>
                   <VideoPlayerVisibilityProvider active={active}>
-                    <TabComponent onManageModels={openModels} />
+                    <TabComponent onManageModels={openModels} onQualityMode={setQualityScan} />
                   </VideoPlayerVisibilityProvider>
                 </div>
               );

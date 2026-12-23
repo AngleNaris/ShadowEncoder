@@ -318,7 +318,7 @@ fn field_allowed(preset_type: &str, field: &str) -> bool {
         }
         "check" => matches!(
             field,
-            "refEncPresetId" | "fpsTol" | "recursive" | "blackDetect"
+            "refEncPresetId" | "fpsTol" | "recursive" | "blackDetect" | "qualityMode"
         ),
         "alpha" => ALPHA_FIELDS.contains(&field) || output,
         "upscale" => UPSCALE_FIELDS.contains(&field) || output,
@@ -445,6 +445,7 @@ fn validate_number_range(field: &str, value: f64) -> Result<(), String> {
 
 fn allowed_values(field: &str) -> Option<&'static [&'static str]> {
     match field {
+        "qualityMode" => Some(&["off", "scan"]),
         "seedColor" => Some(&["lab", "wavelet", "wavelet_adaptive", "hsv", "adain", "none"]),
         "container" => Some(&CONTAINERS),
         "outputKind" => Some(&["video", "audio"]),
@@ -554,7 +555,7 @@ pub fn schema_show(preset_type: &str) -> Option<Value> {
             .into_iter()
             .chain(OUTPUT_FIELDS)
             .collect(),
-        "check" => vec!["refEncPresetId", "fpsTol", "recursive", "blackDetect"],
+        "check" => vec!["refEncPresetId", "fpsTol", "recursive", "blackDetect", "qualityMode"],
         "alpha" => ALPHA_FIELDS.iter().copied().chain(OUTPUT_FIELDS).collect(),
         "upscale" => UPSCALE_FIELDS.iter().copied().chain(OUTPUT_FIELDS).collect(),
         "matting" => MATTING_FIELDS.iter().copied().chain(OUTPUT_FIELDS).collect(),
@@ -796,6 +797,15 @@ mod tests {
         );
         assert_eq!(fields["audioOnly"]["deprecated"], true);
         assert_eq!(fields["audioOnly"]["replacement"], "outputKind");
+    }
+
+    #[test]
+    fn quality_scan_is_opt_in_and_check_only() {
+        for value in ["off", "scan"] {
+            assert!(validate_scalar_field("check", "qualityMode", &json!(value)).is_ok());
+        }
+        assert!(validate_scalar_field("check", "qualityMode", &json!("compare")).is_err());
+        assert!(validate_scalar_field("encode", "qualityMode", &json!("scan")).is_err());
     }
 
     #[test]

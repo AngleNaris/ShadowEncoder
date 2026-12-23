@@ -2,6 +2,14 @@
 
 ShadowEncoder depends on third-party software. Copyright in those components remains with their respective owners, and their licenses apply to those components.
 
+## Optional quality assessment
+
+The [attribution and change notice](docs/modules/quality-notices.txt) accompanies each imported Meta Audiobox Aesthetics PQ graph. The [original weights](https://huggingface.co/facebook/audiobox-aesthetics) carry CC BY 4.0. Preserve the attribution, license, disclaimer, modifications and embedded MIT notices with offline copies. The build tools and weights are not bundled.
+
+ShadowEncoder reads external technical results only. [DOVER code](https://github.com/VQAssessment/DOVER/blob/f1ddc96215bc7fbcf8f315c65d47905f339c3419/LICENSE) has S-Lab 1.0 noncommercial terms. The [author's weight card](https://huggingface.co/teowu/DOVER/tree/841d2f90f8ed5e30e7d60213fd6b4354fd56b06c) lists MIT. No DOVER code or weights are distributed here. See [component boundaries](docs/modules/quality.md).
+
+CAMBI is accessed through the installed FFmpeg build when available. Distributors should check the [libvmaf license and patent terms](https://github.com/Netflix/vmaf/blob/master/LICENSE) and the actual FFmpeg build configuration.
+
 ## Core components
 
 | Component | License | Source |

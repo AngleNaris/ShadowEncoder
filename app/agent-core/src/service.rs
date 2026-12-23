@@ -2845,6 +2845,9 @@ fn collect_check_reference(
     snapshots: &mut Vec<PresetSnapshot>,
     seen: &mut HashSet<String>,
 ) -> Result<(), ServiceFailure> {
+    if params["qualityMode"] == "scan" {
+        return Ok(());
+    }
     let reference_id = params
         .get("refEncPresetId")
         .and_then(Value::as_str)

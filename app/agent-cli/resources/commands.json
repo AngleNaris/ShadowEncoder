@@ -21,6 +21,7 @@
     "all"
   ],
   "rules": {
+    "quality": "Set check qualityMode to scan for local audio/video diagnostics and raw technical scores. Missing or off retains video specification checks. Read task show detail and JSON outputPaths. Completion is not a quality verdict.",
     "revision": "Use the revision returned by preset show or source list. Never retry stale mutations blindly.",
     "confirmation": "Preview first. Show impact to the user, then repeat identical arguments with --confirm TOKEN only after explicit approval. One session, one use, five minutes.",
     "output": "JSON response: ok, result or error. watch uses JSONL. Export writes a new file and refuses overwrite.",

@@ -274,7 +274,7 @@ export function cancelFfmpeg(): Promise<boolean> {
 }
 
 /* 前端原生选择对话框（Rust 调用系统对话框，返回真实路径） */
-export function pickPath(kind: 'file' | 'dir'): Promise<string | null> {
+export function pickPath(kind: 'file' | 'dir' | 'onnx' | 'json'): Promise<string | null> {
   return invoke<string | null>('pick_path', { kind });
 }
 

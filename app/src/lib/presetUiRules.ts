@@ -19,6 +19,7 @@ export function isPresetUiFieldVisible(
   key: string,
   state: FieldState,
 ): boolean {
+  if (type === 'check' && state.qualityMode === 'scan') return !['fpsTol', 'blackDetect', 'refEncPresetId'].includes(key);
   if (type === 'upscale') {
     if (key === 'kandinskyCreativity') return state.imageModel === 'kandinsky_imagesr_2';
     if (key.startsWith('seed')) return state.imageModel === 'seedvr2';

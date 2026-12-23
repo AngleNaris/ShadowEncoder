@@ -8,9 +8,11 @@ import { SegmentedSwitch } from './AlphaControls';
 import * as ui from './ui';
 import { useTaskRunner } from './tabs';
 import '../styles/models.css';
+import qualityNotice from '../../../docs/modules/quality-notices.txt?raw';
 
 type Model = MattingModelEntry & { scales?: number[]; present: boolean; runtimeReady?: boolean; runtimeReason?: string; requirements?: string; downloadReason?: string | null };
 type Status = {
+  quality: { accepted: boolean; videoAccepted: boolean; present: boolean; bytes: number; sha256: string };
   models: Model[];
   dir: string;
   runtime: string | null;
@@ -19,7 +21,7 @@ type Status = {
   error: string | null;
 };
 
-const categories = ['全部', '图片超分', '视频超分', '抠图', '文字检测'];
+const categories = ['全部', '图片超分', '视频超分', '抠图', '文字检测', '质量评测'];
 const descriptions: Record<string, string> = {
   real_esrgan_x2: '视频逐帧处理',
   text: '自动保护画面中的文字',
@@ -130,6 +132,27 @@ export function ModelManager({ onBusyChange }: { onBusyChange: (busy: boolean) =
       setNotice('已切换模型目录，原目录中的文件保持不变。');
     } catch (e) { setError(String(e)); }
   };
+  const component = async (action: string) => {
+    setNotice('');
+    setError('');
+    setConfirm('');
+    onBusyChange(true);
+    setActive('quality');
+    try {
+      const choose = action === 'import' || action === 'video';
+      const source = choose ? await pickPath(action === 'import' ? 'onnx' : 'json') : null;
+      if (choose && !source) return;
+      const outcome = await task.start(async () => {
+        await invoke('quality_component', { action, source });
+      });
+      await refresh();
+      if (outcome.status === 'failed') { task.clearError(); setError(outcome.error); }
+      else if (outcome.status === 'canceled') setNotice('已取消');
+      else setNotice(({ import: 'PQ 已导入并通过校验', video: '外部结果已登记，扫描时将核对素材与取样', verify: 'PQ 校验通过' } as Record<string,string>)[action] ?? '质量评测设置已更新');
+    } catch (e) { setError(String(e)); }
+    finally { setActive(''); onBusyChange(false); }
+  };
+  const q = status?.quality;
   const models = status?.models ?? [];
   const ready = models.filter(m => m.ready);
   const busy = task.running || !!active;
@@ -148,7 +171,8 @@ export function ModelManager({ onBusyChange }: { onBusyChange: (busy: boolean) =
       }
     }}>
       <header>
-        {status && <span>已下载 {ready.length} / {models.length}　·　占用 {size(ready.reduce((n, m) => n + m.bytes, 0))}</span>}
+        {status && (filter === '质量评测' ? <span>独立评测组件 · 本地处理</span> :
+          <span>已下载 {ready.length} / {models.length}　·　占用 {size(ready.reduce((n, m) => n + m.bytes, 0))}</span>)}
         <ui.Button className="se-icon-btn" icon={<IconUpdate size={14} />} ariaLabel="重新检测" title="重新检测"
           disabled={busy} onClick={() => { setNotice(''); void refresh(); }} />
         {status && <MoreActions label="模型目录操作" disabled={busy} items={[
@@ -186,7 +210,31 @@ export function ModelManager({ onBusyChange }: { onBusyChange: (busy: boolean) =
       <ui.AnimatedCollapse open={!!message}>
         <div role="status" className={error || status?.error ? 'warn' : 'ready'}>{message}</div>
       </ui.AnimatedCollapse>
-      {status && <ui.AnimatedSwitch transitionKey={filter} className="model-list">
+      {filter === '质量评测' && q && <div className="quality-notices">
+        <section>
+          <strong>Audiobox PQ · 音质</strong>
+          <p>Meta 及原作者 · CC BY 4.0 · ShadowEncoder 转换为 FP32 ONNX，仅输出 PQ · {size(q.bytes)}</p>
+          <p>{q.present ? '已导入，运行前复验' : '未安装，请导入项目验证的离线图'} · {q.accepted ? '许可已确认' : '未确认许可'} · {runtimeReady ? 'CPU 环境就绪' : '请在 Manager 准备 ONNX Runtime'}</p>
+          <details><summary>来源、许可与 SHA-256</summary><pre>{qualityNotice}{'\n'}{q.sha256}</pre></details>
+          <div className="quality-line">
+            <ui.Button disabled={busy} onClick={() => void component(q.accepted ? 'revoke' : 'accept')}>{q.accepted ? '撤销许可确认' : '确认 CC BY 4.0'}</ui.Button>
+            <ui.Button disabled={busy || !q.accepted} onClick={() => void component('import')}>{q.present ? '重新导入' : '导入 ONNX'}</ui.Button>
+            {q.present && <><ui.Button disabled={busy || !q.accepted} onClick={() => void component('verify')}>校验</ui.Button>
+              <ui.Button disabled={busy} onClick={() => confirm === 'pq' ? void component('remove') : setConfirm('pq')}>{confirm === 'pq' ? '确认删除' : '删除模型'}</ui.Button></>}
+          </div>
+        </section>
+        <section>
+          <strong>DOVER++ Technical · 画质</strong>
+          <p>Haoning Wu 等 · S-Lab 1.0 代码，作者权重卡标 MIT。仅供独立非商业使用。请自行核查来源及用途，只导入可信工具的技术头结果。</p>
+          <details><summary>独立工具来源与权重指纹</summary><pre>https://github.com/VQAssessment/DOVER/tree/f1ddc96215bc7fbcf8f315c65d47905f339c3419{'\n'}https://huggingface.co/teowu/DOVER/tree/841d2f90f8ed5e30e7d60213fd6b4354fd56b06c{'\n'}DOVER_plus_plus.pth · 239825542 B{'\n'}7997cac660573daf54bd489cfc4d5d067ebd8bb32e68015e6ca155ae64972b9e</pre></details>
+          <div className="quality-line">
+            <ui.Button disabled={busy} onClick={() => void component(q.videoAccepted ? 'revoke-video' : 'accept-video')}>{q.videoAccepted ? '撤销非商业用途确认' : '确认许可及非商业用途'}</ui.Button>
+            <ui.Button disabled={busy || !q.videoAccepted} onClick={() => void component('video')}>导入结果 JSON</ui.Button>
+          </div>
+        </section>
+        {active === 'quality' && cancel}
+      </div>}
+      {status && filter !== '质量评测' && <ui.AnimatedSwitch transitionKey={filter} className="model-list">
         <table>
           <thead><tr><th>模型</th><th>用途与要求</th><th>大小</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>{visibleModels.map(m => (
