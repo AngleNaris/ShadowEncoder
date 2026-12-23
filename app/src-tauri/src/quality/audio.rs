@@ -305,6 +305,108 @@ pub(super) fn score(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires Manager ORT, verified PQ and the synthetic comparison matrix"]
+    fn pq_directml_matrix() -> Result<()> {
+        let folder = PathBuf::from(std::env::var_os("QUALITY_DML_MATRIX").ok_or("缺少合成矩阵")?);
+        assert_eq!(
+            std::env::var("QUALITY_BENCH_CONSENT").as_deref(),
+            Ok("cc-by-4.0+noncommercial")
+        );
+        let scratch = crate::alpha::Scratch::new(&folder, "pq-dml")?;
+        let job = Job::new();
+        let base = &scratch.0;
+        install(&job, base, base, "accept", None)?;
+        let mut model = Predictor::new(&job, base, base);
+        let graph = model.path.as_ref().map_err(Clone::clone)?;
+        let gpu = runtime::adapter(None).ok_or("缺少硬件适配器")?;
+        model.session = Some(runtime::session(
+            graph,
+            Some(gpu.id),
+            true,
+            Some(&base.join("trace")),
+        )?);
+        let mut rows = vec![];
+        let mut maximum = 0f64;
+        for name in [
+            "pcm.wav",
+            "flac.flac",
+            "aac-32.m4a",
+            "aac-96.m4a",
+            "aac-256.m4a",
+            "opus-32.opus",
+            "opus-96.opus",
+            "opus-256.opus",
+            "mp3-32.mp3",
+            "mp3-96.mp3",
+            "mp3-256.mp3",
+            "rate44.wav",
+            "rate8.wav",
+            "mono.wav",
+            "limit.m4a",
+            "tail.wav",
+            "anti.wav",
+        ] {
+            let file = folder.join(name);
+            let path = file.to_str().unwrap();
+            let cpu: Value =
+                serde_json::from_slice(&small_file(&file.with_extension("report.json"))?)
+                    .map_err(msg)?;
+            assert_eq!(cpu["asset"], fingerprint(&job, &file)?);
+            assert_eq!(cpu["protocol"], VERSION);
+            let track = &cpu["tracks"][0];
+            assert_eq!(track["backend"], "ORT 1.24.3 CPU");
+            assert_eq!(track["graphSha256"], GRAPH);
+            let stream = &diagnostics::probe(&job, path)?["streams"][0];
+            let mut dml = json!({});
+            score(
+                &job,
+                &mut model,
+                path,
+                stream,
+                &[(0., track["duration"].as_f64().unwrap())],
+                &mut dml,
+            )?;
+            aggregate(&mut dml, false);
+            assert_eq!(dml["status"], track["status"]);
+            assert_eq!(dml["planned"], track["planned"]);
+            for (i, w) in dml["windows"].as_array().unwrap().iter().enumerate() {
+                let reference = &track["windows"][i];
+                assert_eq!(w["samples"], reference["samples"]);
+                assert_eq!(w["raw"].is_number(), reference["raw"].is_number());
+                if let Some(raw) = w["raw"].as_f64() {
+                    maximum = maximum.max((raw - reference["raw"].as_f64().unwrap()).abs());
+                }
+                rows.push(json!([name, i, reference["raw"], w["raw"], w["ms"]]));
+            }
+        }
+        let trace = model
+            .session
+            .as_mut()
+            .unwrap()
+            .end_profiling()
+            .map_err(msg)?;
+        let data: Value = serde_json::from_slice(&fs::read(trace).map_err(msg)?).map_err(msg)?;
+        let count = |ep: &str| {
+            data.as_array()
+                .unwrap()
+                .iter()
+                .filter(|event| event["cat"] == "Node" && event["args"]["provider"] == ep)
+                .count()
+        };
+        let dml = count("DmlExecutionProvider");
+        println!(
+            "PQ_MATRIX {}",
+            json!({"gpu":gpu.name,"dmlNodes":dml,"cpuNodes":count("CPUExecutionProvider"),
+            "maxDelta":maximum,"windows":rows})
+        );
+        assert_eq!(rows.len(), 33);
+        assert_eq!(rows.iter().filter(|row| row[3].is_number()).count(), 30);
+        assert_eq!(count("CPUExecutionProvider"), 0);
+        assert!(dml >= 30 && maximum < 0.001);
+        Ok(())
+    }
     #[test]
     fn manager_discovery_requires_consistent_pinned_metadata_and_verified_bytes() {
         let tmp = crate::alpha::Scratch::new(&std::env::temp_dir(), "pq-registry").unwrap();

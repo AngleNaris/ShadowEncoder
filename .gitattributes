@@ -1,0 +1,3 @@
+scripts/quality/independent_technical.py text eol=lf
+docs/modules/dover-notices.txt text eol=lf
+app/dover-runtime.json text eol=lf

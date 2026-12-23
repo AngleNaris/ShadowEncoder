@@ -11,7 +11,7 @@
 | audiobox-pq / fp32-v1 | 用户选择质量组件时联选上项，另存 387602601 B 图及 NOTICE | 只读本机 ONNX，独立确认 CC BY 4.0。无需 Python 或 CUDA |
 | dover-plus-plus-technical / 841d2f90-technical-v1 | 仅独立非商业工具可选项。经明确确认后从[作者源](https://huggingface.co/teowu/DOVER/tree/841d2f90f8ed5e30e7d60213fd6b4354fd56b06c)拉取或选本地 239825542 B 权重，保留版权、MIT 与 [S-Lab 1.0](https://github.com/VQAssessment/DOVER/blob/f1ddc96215bc7fbcf8f315c65d47905f339c3419/LICENSE) 条款、免责及用途限制，不镜像、不捆绑。商业场景停用并联系作者 | 仅通过[已有协议](modules/quality.md)手动导入绑定媒体摘要、流、坐标及 PTS 的 JSON。不要注入权重或执行路径，不自动扫描结果目录 |
 
-`dover-technical-cpu` 仅是 Manager 独立工具的候选运行时 ID，不加入 Encoder 的 runtimeDeps，不复用 encoder-cuda。可先提供用户自备环境入口。便捷环境需另行审核受信配方，隔离 CPython 3.12.11、PyTorch 2.7.1 CPU、torchvision 0.22.1、timm 1.0.15、einops 0.8.2、NumPy 2.2.6、Pillow 11.3.0，锁定全部传递依赖的上游 URL、字节、摘要与通知。未完成前不提供一键安装。只在独立工具上下文选择文件、运行及导出 JSON。Encoder 无需该环境。权重卡的 MIT 标记不能替代实现的非商业约束。
+DOVER++ 是独立可选组件，部署与验收见下文。
 
 ## 启动接口
 
@@ -43,3 +43,44 @@ Manager 以实际 Library 路径为准，模型路径相对 Library 根的布局
 3. 在同卷暂存，限制大小，按固定摘要验证后缓存。按摘要复用前复验，连同通知落入版本目录，完成自检后原子替换清单。取消、断网、损坏时保留上个已验版本。修复先复验同版缓存，再按许可重取或请求离线文件。旧构建回滚时恢复对应旧版清单和通知。运行中不替换已注入文件。
 4. 移除先停止导出、清单移除该键并重启，等无消费者再清理 Manager 自有无引用版本和缓存。不碰 Encoder 手动导入、历史报告或原始素材。独立工具许可撤销时停止该工具入口。
 5. 联调覆盖空清单、单变量、仅清单、冲突、篡改、撤销、断网修复、回滚和删除。用[合成矩阵](verification/quality-comparison-20261223.md)复验 PQ 和独立导入。当前只测过 Encoder 与模拟注入，尚未验证 Manager 下载或安装 UI。
+
+## DOVER++ Technical 1.0.0 独立工具
+
+[机器可读配方](../app/dover-runtime.json) · [声明](modules/dover-notices.txt) · [验证记录](verification/quality-gpu-20261223.md)。这是受信目录的输入。`releaseEnabled=false` 表示仅供隔离验收，尚未放行正式目录。保留模型条目的 `externalRuntime` 为 CPU 缺省值，`externalRuntimeOptions` 对应配方 profiles。Manager 从已签名产品配置读取配方及两个第一方资源的摘要，安装后不可从用户清单扩展命令。
+
+| 独立 runtimeId | 运行环境 | 上游文件字节，不含权重和第一方资源 |
+| --- | --- | ---: |
+| dover-technical-cpu | Windows x64 / PyTorch 2.7.1 CPU | 262777458 |
+| dover-technical-cu128 | Windows x64 / PyTorch 2.7.1+cu128 / CUDA 12.8 | 3325681843 |
+
+两套均为 [CPython 3.12.10 嵌入版](https://www.python.org/downloads/release/python-31210/)，固定 `commonWheels` 24 项加选中 `profiles[id].wheels` 两项，另有 tool 三项和 weight 239825542 字节。体积和偏移使用 64 位。GPU 前置检查为 NVIDIA 设备、可用驱动、隔离环境的真实 CUDA 探针以及可用显存。失败明确提供 CPU 选项，不自动更换后端。两套均不进入 Encoder runtimeDeps，不依赖 encoder-cuda、其他产品 Python 或全局 site-packages。
+
+### Manager 消费顺序
+
+1. **安装前**展示总量、剩余空间、来源、许可证、版本、用途和声明。权重卡标 MIT，作者源码受 [S-Lab 1.0](https://github.com/VQAssessment/DOVER/blob/f1ddc96215bc7fbcf8f315c65d47905f339c3419/LICENSE) 限制。保留上游原始 LICENSE 和免责，禁止暗示背书。CUDA 选项还要展示 [NVIDIA 条款](https://docs.nvidia.com/cuda/eula/index.html)、[PyTorch 发行来源](https://pytorch.org/get-started/previous-versions/)及随轮包的第三方通知。用户主动确认适用条款及独立非商业用途。以用户、profile、版本、配方摘要、权重摘要及条款版本记录确认。拒绝或撤销立即停用入口。不随应用、Manager 或公共镜像再分发上游组件。商业用途先向权利人取得许可。
+2. **获取**只按受信清单中的 HTTPS 地址，从上游下载至 `<Library>/cache/sha256/<digest>.part`，支持同源续传，重定向仍须 HTTPS，签名跳转 URL 不落日志。复用缓存前重验。逐个校验字节和 SHA-256 后原子改名。可选本地同摘要文件。无效、取消、离线缺件或源失效时停止安装并保留旧版。禁止运行时求解、执行 setup 或安装到全局 Python。resources 的 sourcePath 指向交接中的 LF 原件，随受信配方签名，不能从任意网络仓库追踪 main。
+3. **暂存**在 `<Library>/runtimes/<id>/versions/1.0.0/<recipeSha256>/payload` 的同卷新目录解压 python 到 env。将 26 个 wheel 按锁中顺序以 ZIP 解至 env/packages，保留 dist-info 和全部许可，拒绝逃逸路径、链接和冲突。`env/python312._pth` 尾部追加单行 `packages`，不启用 import site。将 tool 和 resources 分别按 filename 复制到 tool/ 下。权重单独按模型条目 installPath 安装。只读复验工具、权重、依赖闭包和硬件，再执行一份合成片，确认技术头 JSON 可导入。保存可信安装文件清单、摘要和上一已验版本引用。
+4. **激活**仅在所有检查通过后原子切换独立工具指针。配方 env 中 `{library}`、`{payload}` 和 `{ffmpegBin}` 是绝对路径，后者来自已验同目录的 FFmpeg/FFprobe 9。`{device}` 来自选中 profile。`{media}` 和 `{outputJson}` 是本次用户选择的本地绝对路径，输出必须是新文件。以参数数组无窗口启动，不用 shell，不转发无关环境、凭据或调试日志。只有确认有效时才传 `--noncommercial`。不要向 Encoder 注入这些路径或传媒体。用户在 Encoder 单独确认使用范围并选择结果 JSON。
+5. **修复和回退**按文件清单复验，损坏时按摘要复用或重取，另建暂存副本重新探针。失败保留旧指针。回滚只切换到仍有授权、复验通过且协议兼容的旧版，禁止覆盖运行中文件。移除时先禁用入口，等无使用者后按引用计数回收独立环境、权重和缓存。保留用户媒体、结果及 Encoder 自管库。仅记录组件 ID、版本、耗时和脱敏错误码。
+
+### 入口示例
+
+```json
+{
+  "runtimeId": "dover-technical-cu128",
+  "source": "managed",
+  "version": "1.0.0",
+  "env": {
+    "SHADOW_DOVER_ROOT": "D:\\Lab\\payload\\tool",
+    "SHADOW_DOVER_PYTHON": "D:\\Lab\\payload\\env\\python.exe",
+    "SHADOW_DOVER_WEIGHTS": "D:\\Lab\\models\\dover-plus-plus-technical\\841d2f90-technical-v1\\DOVER_plus_plus.pth",
+    "QUALITY_FF": "D:\\Lab\\ffmpeg\\bin",
+    "HF_HUB_OFFLINE": "1",
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1"
+  }
+}
+```
+
+启动模板按配方 argv 解析。`SHADOW_DOVER_ROOT` 是工具脚本目录，`SHADOW_DOVER_PYTHON` 是解释器，Manager 解析两者生成绝对命令。驱动读取 `SHADOW_DOVER_WEIGHTS` 和 `QUALITY_FF`。清单不传给 Encoder。独立工具只处理第一个非封面视频流，限 SDR、短边至少 224、至少 63 帧，单次探测或抽帧超时 60 秒，旋转画面、超长片和多视频流需另外验收。结果严格遵守 [技术头协议](modules/quality.md)，不接收可执行路径。

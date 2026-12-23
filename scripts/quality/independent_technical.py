@@ -6,6 +6,7 @@ import json
 import os
 import random
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -27,16 +28,26 @@ def checked(file, expected):
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--noncommercial", action="store_true", required=True)
+parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
 parser.add_argument("media")
 parser.add_argument("output")
 args = parser.parse_args()
 torch.set_num_threads(1)
 torch.set_num_interop_threads(1)
 clock = time.perf_counter()
+device = torch.device(args.device)
+if device.type == "cuda":
+    if not torch.cuda.is_available() or torch.version.cuda != "12.8":
+        raise SystemExit("CUDA 12.8 unavailable; no implicit fallback")
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    torch.cuda.reset_peak_memory_stats()
+base = Path(__file__).resolve().parent
 weight = "7997cac660573daf54bd489cfc4d5d067ebd8bb32e68015e6ca155ae64972b9e"
-pth = checked("video.verified", weight)
-checked("head.py", "4f66f792c018c5aa69cf4305a5b6e6e82d2f47cc9aa725c51042f1c29dcccad1")
-checked("swin_backbone.py", "18045b20bf6e97e5dc5cae56ec07746e57b904a04ad4aeeeab28b9ec4f57d990")
+pth = checked(os.environ.get("SHADOW_DOVER_WEIGHTS", base / "video.verified"), weight)
+checked(base / "head.py", "4f66f792c018c5aa69cf4305a5b6e6e82d2f47cc9aa725c51042f1c29dcccad1")
+checked(base / "swin_backbone.py", "18045b20bf6e97e5dc5cae56ec07746e57b904a04ad4aeeeab28b9ec4f57d990")
+sys.path.insert(0, str(base))
 from head import VQAHead
 from swin_backbone import SwinTransformer3D
 
@@ -56,14 +67,21 @@ for module, prefix in ((backbone, "technical_backbone."), (head, "technical_head
     print(prefix, len(weights), flush=True)
     module.load_state_dict(weights, strict=True)
     module.eval()
+    module.to(device)
 del state
 ff = Path(os.environ["QUALITY_FF"])
 
 
 def read(tool, *args):
-    return subprocess.check_output(
-        [ff / (tool + ".exe"), *args], creationflags=subprocess.CREATE_NO_WINDOW, timeout=60
-    )
+    try:
+        return subprocess.check_output(
+            [ff / (tool + ".exe"), "-protocol_whitelist", "file,pipe", *args],
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            timeout=60,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise SystemExit(f"{tool} failed to decode local input") from None
 
 
 meta = json.loads(
@@ -83,11 +101,8 @@ meta = json.loads(
 stream = meta["streams"][0]
 w, h = stream["width"], stream["height"]
 pts = [float(q["best_effort_timestamp_time"]) for q in meta["frames"]]
-assert (
-    len(pts) >= 63
-    and min(w, h) >= 224
-    and stream.get("color_transfer") not in ("smpte2084", "arib-std-b67")
-)
+if len(pts) < 63 or min(w, h) < 224 or stream.get("color_transfer") in ("smpte2084", "arib-std-b67"):
+    raise SystemExit("Requires at least 63 SDR frames and a 224 px short edge")
 segments = []
 rng = random.Random(42)
 with torch.inference_mode():
@@ -132,7 +147,10 @@ with torch.inference_mode():
             [58.395, 57.12, 57.375]
         )
         t = time.perf_counter()
-        raw = head(backbone(x.permute(3, 0, 1, 2).unsqueeze(0))).mean().item()
+        output = head(backbone(x.permute(3, 0, 1, 2).unsqueeze(0).to(device)))
+        if output.device.type != device.type or output.dtype != torch.float32:
+            raise RuntimeError("Unexpected inference device or precision")
+        raw = output.mean().item()
         print(first, raw, time.perf_counter() - t, flush=True)
         segments.append(
             {
@@ -149,10 +167,18 @@ result = {
     "revision": "f1ddc96215bc7fbcf8f315c65d47905f339c3419",
     "sha256": weight,
     "seed": 42,
-    "backend": "PyTorch " + torch.__version__ + " CPU",
-    "tool": "independent CPU test v1",
+    "backend": "PyTorch " + torch.__version__ + " " + device.type.upper(),
+    "tool": "independent technical 1.0.0",
     "elapsed_ms": round((time.perf_counter() - clock) * 1000),
     "segments": segments,
 }
-Path(args.output).write_text(json.dumps(result))
+if device.type == "cuda":
+    print(
+        "CUDA_STATS",
+        json.dumps(
+            {"gpu": torch.cuda.get_device_name(), "peakBytes": torch.cuda.max_memory_allocated()}
+        ),
+    )
+with Path(args.output).open("x", encoding="utf-8") as dest:
+    dest.write(json.dumps(result, allow_nan=False))
 print(result["elapsed_ms"], sum(s["raw"] for s in segments) / len(segments))

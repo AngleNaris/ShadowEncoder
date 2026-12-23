@@ -4,7 +4,7 @@
 
 ## 使用
 
-1. 在 Manager 准备 FFmpeg 9 和 FFprobe。音质模型还需要现有 `onnx-dml` 1.24.3 运行时。环境变更后从 Manager 重启应用。当前只验证了 Windows x64 CPU，不要求配置 CUDA。
+1. 在 Manager 准备 FFmpeg 9 和 FFprobe。音质模型还需要现有 `onnx-dml` 1.24.3 运行时。环境变更后从 Manager 重启应用。应用内 PQ 默认使用 CPU。独立视频工具可选 CPU 或 CUDA 12.8，见 [GPU 实测](../verification/quality-gpu-20261223.md)。
 2. 在「检测 → 音画质量抽检 → 模型管理与许可 → 质量评测」分别查看来源、许可和指纹。音质可确认 CC BY 4.0 后导入已校验的 `pq-fp32-v1.onnx`。视频可确认独立非商业用途后导入对应媒体的技术头 JSON。两项均可撤销确认。扫描期间不联网、不安装环境、不上传媒体。
 3. 添加文件或目录，处理选中或批量全部。可停止、重新评测、打开报告目录。在每条流展开诊断，复核黑场、冻结或静音。确认事故后仅排除该轨重叠区间的并集，撤销可恢复。音频按连续区间重切，视频丢弃跨事故段，需在独立工具重新取样才能补足。候选事件不扣分，持续失真保留。
 4. 旧预设缺省 `qualityMode=off`，继续检查编码规范。抽检另存 `check` 预设，流程中只传递原素材，不按质量分流。转码、超分和转换不会自动触发评测。
@@ -77,11 +77,11 @@ ffmpeg -nostdin -f lavfi -i 'testsrc2=size=320x240:rate=24:duration=12' -f lavfi
 ffmpeg -f lavfi -i 'sine=frequency=880:duration=2:sample_rate=44100' -f lavfi -i 'anullsrc=r=48000:cl=stereo:d=2' -map 0:a -map 1:a -c:a pcm_s16le two.mka
 ```
 
-在仓库设置 `QUALITY_LAB` 指向该目录，沿用项目的 MPV 与 Manager 环境。运行 `cargo test --manifest-path app/src-tauri/Cargo.toml --locked quality:: -- --include-ignored` 验证缺测、复核与缓存。确认许可并备好 `pq-fp32-v1.onnx` 和该样本对应的 `tech.json` 后，设 `QUALITY_REAL=1` 运行真实路径。测试只写隔离目录。重新封装导致文件摘要改变时需重新生成外部结果。
+在仓库设置 `QUALITY_LAB` 指向该目录，沿用项目的 MPV 与 Manager 环境。运行 `cargo test --manifest-path app/src-tauri/Cargo.toml --locked quality:: -- --include-ignored --skip pq_directml_matrix` 验证缺测、复核与缓存。确认许可并备好 `pq-fp32-v1.onnx` 和该样本对应的 `tech.json` 后，设 `QUALITY_REAL=1` 运行真实路径。测试只写隔离目录。重新封装导致文件摘要改变时需重新生成外部结果。
 
 - 12 s 样本出现黑场及冻结 4–5 s、静音约 2–3 s，响度 −21.9 LUFS，真峰 −18.1 dBTP。候选均未确认。
 - 视频种子 42，起帧 0、112、225，原分 −0.126539、−0.155152、−0.137945，平均 −0.139879，覆盖 7.875 s。独立工具运行 20.96 s，峰值工作集 3282 MiB。另用未改动的作者骨干和技术头复跑，PyTorch 2.7.1、torchvision 0.22.1、timm 1.0.15、einops 0.8.2，严格加载 193+4 个状态项，逐段时间、坐标和分数相同。
 - 音频 160000 与 32000 个有效采样点分别得到 7.091374 和 7.058657，合计 7.08592，用时 3.251 s。官方浮点实现同 PCM 得 7.085921，改用官方重采样得 7.091584。导出四窗 MAE 0.00000453、P95 0.00000801、最大 0.00000858，无排序翻转。双音轨样本有声轨 7.56770，静音轨缺测。
 - 首文件扫描含视频结果核验共 3.728 s。整个 Rust 测试含模型导入复验、缓存和第二个样本共 9.24 s，峰值工作集 693 MiB。Windows 每 50 ms 采集主进程工作集，不含 FFmpeg 子进程。以上均为单次小样，不能推断长片性能、跨域有效性或发布等级。
 
-发布前还需按母版做目标域盲测及校准，补测长片、P50/P95、DML 一致性和真实离线升级，复核许可证后再决定转换件托管。当前不提供 FR VMAF、ViSQOL、自动跨版本配对或质量门禁。无需新增 Manager runtimeDep。
+发布前还需按母版做目标域盲测及校准，补测长片、P50/P95、跨设备一致性和真实离线升级，复核许可证后再决定转换件托管。当前不提供 FR VMAF、ViSQOL、自动跨版本配对或质量门禁。无需新增 Manager runtimeDep。

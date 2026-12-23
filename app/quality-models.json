@@ -77,7 +77,12 @@
       },
       "installPath": "models/dover-plus-plus-technical/841d2f90-technical-v1/DOVER_plus_plus.pth",
       "export": null,
-      "resultProtocol": "dover++-technical-rgb7x7-32x2-fp32-v1"
+      "resultProtocol": "dover++-technical-rgb7x7-32x2-fp32-v1",
+      "externalRuntimeOptions": [
+        "dover-technical-cpu",
+        "dover-technical-cu128"
+      ],
+      "externalRecipe": "app/dover-runtime.json"
     }
   ]
 }
