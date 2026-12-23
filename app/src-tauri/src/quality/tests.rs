@@ -166,3 +166,70 @@ fn synthetic_scan() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn quality_catalog_matches_pinned_artifacts() {
+    let catalog: Value =
+        serde_json::from_str(include_str!("../../../quality-models.json")).unwrap();
+    let models = catalog["models"].as_array().unwrap();
+    let pq = models.iter().find(|m| m["id"] == "audiobox-pq").unwrap();
+    assert_eq!(pq["artifact"]["sha256"], audio::GRAPH);
+    assert_eq!(pq["artifact"]["bytes"], 387602601);
+    assert_eq!(pq["artifact"]["url"], Value::Null);
+    let video = models
+        .iter()
+        .find(|m| m["id"] == "dover-plus-plus-technical")
+        .unwrap();
+    assert_eq!(video["artifact"]["sha256"], video::WEIGHT);
+    assert_eq!(video["export"], Value::Null);
+    assert!(models.iter().all(|m| m["managerRedistribution"] == false));
+}
+
+#[test]
+#[ignore = "isolated comparison, synthetic inputs only, requires explicit license acceptance"]
+fn comparison_sample() -> Result<()> {
+    let Some(sample) = std::env::var_os("QUALITY_SAMPLE") else {
+        return Ok(());
+    };
+    let file = PathBuf::from(sample);
+    let scratch = crate::alpha::Scratch::new(file.parent().unwrap(), "quality-bench")?;
+    let base = &scratch.0;
+    let job = Job::new();
+    assert_eq!(
+        std::env::var("QUALITY_BENCH_CONSENT").as_deref(),
+        Ok("cc-by-4.0+noncommercial")
+    );
+    if file.extension().unwrap() == "mkv" {
+        fs::write(base.join("dover-nc-v1"), video::SOURCE).map_err(msg)?;
+        video::import(base, file.with_extension("tech.json").to_str().unwrap())?;
+    } else {
+        assert_eq!(audio::status(base, base)["managed"], true);
+        assert!(audio::install(&job, base, base, "remove", None).is_err());
+        assert!(audio::Predictor::new(&job, base, base)
+            .path
+            .unwrap_err()
+            .contains("未确认"));
+        audio::install(&job, base, base, "accept", None)?;
+    }
+    let mut scan = Scan {
+        base,
+        job: &job,
+        model: audio::Predictor::new(&job, base, base),
+        runtime: runtime_info(&job)?,
+    };
+    let result = scan.file(file.to_str().unwrap(), None, true, |_, _| {})?;
+    if file.extension().unwrap() == "m4a" {
+        let track = &result["tracks"][0];
+        assert_eq!(track["windows"][0]["samples"], 160000);
+        if track["duration"] == 12.0 {
+            assert_eq!(track["windows"][1]["samples"], 32000);
+        }
+    }
+    fs::copy(
+        result["reportPath"].as_str().unwrap(),
+        file.with_extension("report.json"),
+    )
+    .map_err(msg)?;
+    println!("{}", result["summary"]);
+    Ok(())
+}

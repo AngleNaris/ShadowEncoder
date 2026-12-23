@@ -9,7 +9,7 @@
     "runtimeId": "onnx-dml",
     "required": false,
     "minVersion": "1.24.3",
-    "purpose": "原生 DirectML 超分推理"
+    "purpose": "原生 DirectML 超分推理、Audiobox PQ 音质评测（ORT CPU）"
   },
   {
     "runtimeId": "encoder-cuda",

@@ -9,9 +9,80 @@ pub(super) const CONFIG: &str = "0b8eabc5ced92cefed116a3aca8f1e59d2a33dc4d376b9e
 const FILE: &str = "audiobox-pq/fp32-v1/pq.onnx";
 const WINDOW: usize = 160000;
 const LIMIT: usize = 12;
+const REPAIR: &str = "请在 Manager 检查或修复 Audiobox PQ，然后重启应用";
+
+fn resolve(manifest: Option<&Path>, direct: Option<&Path>) -> Result<Option<PathBuf>> {
+    let path = if let Some(file) = manifest {
+        if !file.is_absolute() {
+            return Err(REPAIR.into());
+        }
+        let registry: Value =
+            serde_json::from_slice(&small_file(file).map_err(|_| REPAIR)?).map_err(|_| REPAIR)?;
+        if registry["schemaVersion"] != 1 {
+            return Err(REPAIR.into());
+        }
+        let models = registry["models"].as_object().ok_or(REPAIR)?;
+        let Some(entry) = models.get("audiobox-pq") else {
+            return if direct.is_none() {
+                Ok(None)
+            } else {
+                Err(REPAIR.into())
+            };
+        };
+        let path = Path::new(entry["path"].as_str().ok_or(REPAIR)?);
+        if entry["source"] != "managed"
+            || entry["version"] != "fp32-v1"
+            || entry["sha256"] != GRAPH
+            || entry["bytes"] != BYTES
+            || direct.is_some_and(|p| p != path)
+        {
+            return Err(REPAIR.into());
+        }
+        path.to_owned()
+    } else if let Some(path) = direct {
+        path.to_owned()
+    } else {
+        return Ok(None);
+    };
+    if !path.is_absolute() || !path.is_file() {
+        return Err(REPAIR.into());
+    }
+    Ok(Some(path))
+}
+
+fn managed() -> Result<Option<PathBuf>> {
+    resolve(
+        std::env::var_os("SHADOW_MODELS_MANIFEST")
+            .as_deref()
+            .map(Path::new),
+        std::env::var_os("SHADOW_MODEL_AUDIOBOX_PQ")
+            .as_deref()
+            .map(Path::new),
+    )
+}
+
+fn checked_graph(job: &Job, root: &Path) -> Result<PathBuf> {
+    let shared = managed()?;
+    let path = shared.clone().unwrap_or_else(|| root.join(FILE));
+    if !path.is_file() {
+        return Err("未安装 Audiobox PQ，请在 Manager 准备或导入已验证的 FP32 图".into());
+    }
+    if let Err(e) = verify(job, &path, std::io::sink()) {
+        job.check()?;
+        return Err(if shared.is_some() { REPAIR.into() } else { e });
+    }
+    Ok(path)
+}
 
 pub(crate) fn status(root: &Path, base: &Path) -> Value {
-    json!({"accepted":accepted(base),"present":root.join(FILE).is_file(),"bytes":BYTES,
+    let shared = managed();
+    let present = match &shared {
+        Ok(Some(_)) => true,
+        Ok(None) => root.join(FILE).is_file(),
+        Err(_) => false,
+    };
+    json!({"accepted":accepted(base),"present":present,"bytes":BYTES,
+           "managed":!matches!(shared, Ok(None)), "managerError":shared.err(),
            "sha256":GRAPH,"videoAccepted":video_accepted(base)})
 }
 fn accepted(base: &Path) -> bool {
@@ -38,9 +109,10 @@ pub(super) fn install(
     match action {
         "accept" => fs::write(license, GRAPH).map_err(msg),
         "revoke" => fs::remove_file(license).map_err(msg),
+        "remove" | "import" if managed()?.is_some() => Err("托管模型请通过 Manager 管理".into()),
         "remove" => fs::remove_file(dest).map_err(msg),
         _ if !accepted(base) => Err("请先确认 Meta Audiobox CC BY 4.0".into()),
-        "verify" => verify(job, &dest, std::io::sink()),
+        "verify" => checked_graph(job, root).map(|_| ()),
         "import" => {
             let folder = dest.parent().unwrap();
             fs::create_dir_all(folder).map_err(msg)?;
@@ -72,11 +144,7 @@ impl Predictor {
             if !accepted(base) {
                 return Err("未确认 CC BY 4.0，请在设置 → 模型管理 → 质量评测中确认".into());
             }
-            let p = root.join(FILE);
-            if !p.is_file() {
-                return Err("未安装 Audiobox PQ，请在模型管理导入已验证的 FP32 图".into());
-            }
-            verify(job, &p, std::io::sink())?;
+            let p = checked_graph(job, root)?;
             runtime::init()?;
             Ok(p)
         })();
@@ -165,13 +233,13 @@ pub(super) fn score(
     model: &mut Predictor,
     path: &str,
     stream: &Value,
-    offset: f64,
     spans: &[(f64, f64)],
     track: &mut Value,
 ) -> Result<()> {
     let windows = plan(spans);
     track["planned"] = json!(windows.len());
     model.path.as_ref().map_err(Clone::clone)?;
+    let rate = seconds(&stream["sample_rate"]).ok_or("缺少原始采样率")?;
     let channels = stream["channels"]
         .as_u64()
         .filter(|n| (1..=64).contains(n))
@@ -186,21 +254,20 @@ pub(super) fn score(
         let now = Instant::now();
         let result = (|| -> Result<(usize, f64)> {
             let mut cmd = diagnostics::ffmpeg()?;
+            // Use the same decoded sample origin as astats. Even -ss 0 can
+            // skip AAC priming twice, and seeking can lose MP3 preroll.
+            let first = (start * rate).round() as u64;
+            let last = (end * rate).round() as u64;
             cmd.args([
                 "-v",
                 "error",
-                "-ss",
-                &format!("{:.8}", start + offset),
                 "-i",
                 path,
                 "-map",
                 &format!("0:{}", stream["index"]),
-                "-t",
-                &format!("{:.8}", end - start),
                 "-af",
                 &format!(
-                    "atrim=duration={:.8},aresample=16000,pan=mono|c0<{mix}",
-                    end - start
+                    "atrim=start_sample={first}:end_sample={last},asetpts=N/SR/TB,aresample=16000,pan=mono|c0<{mix},atrim=end_sample={WINDOW}"
                 ),
                 "-f",
                 "f32le",
@@ -211,7 +278,10 @@ pub(super) fn score(
                 .chunks_exact(4)
                 .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
                 .collect();
-            if pcm.is_empty() || pcm.iter().all(|&x| x == 0.) {
+            if pcm.is_empty() {
+                return Err("窗口过短或解码后无采样点".into());
+            }
+            if pcm.iter().all(|&x| x == 0.) {
                 return Err("无有效声音或降混抵消".into());
             }
             if pcm.len() + 16 < ((end - start) * 16000.).round() as usize {
@@ -235,6 +305,39 @@ pub(super) fn score(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manager_discovery_requires_consistent_pinned_metadata_and_verified_bytes() {
+        let tmp = crate::alpha::Scratch::new(&std::env::temp_dir(), "pq-registry").unwrap();
+        let path = tmp.0.join("pq.onnx");
+        let manifest = tmp.0.join("models.json");
+        let write = |v: Value| fs::write(&manifest, v.to_string()).unwrap();
+        fs::write(&path, b"wrong bytes").unwrap();
+        assert_eq!(resolve(None, None).unwrap(), None);
+        assert_eq!(resolve(None, Some(&path)).unwrap(), Some(path.clone()));
+        assert!(resolve(None, Some(Path::new("pq.onnx"))).is_err());
+        write(json!({"schemaVersion":1, "models":{}}));
+        assert_eq!(resolve(Some(&manifest), None).unwrap(), None);
+        assert!(resolve(Some(&manifest), Some(&path)).is_err());
+        let entry = json!({"source":"managed","path":path,"version":"fp32-v1","bytes":BYTES,"sha256":GRAPH});
+        let save = |e: Value| write(json!({"schemaVersion":1,"models":{"audiobox-pq":e}}));
+        save(entry.clone());
+        let found = resolve(Some(&manifest), None).unwrap().unwrap();
+        assert_eq!(found, path);
+        assert!(verify(&Job::new(), &found, std::io::sink()).is_err());
+        assert!(resolve(Some(&manifest), Some(&manifest)).is_err());
+        for key in ["source", "version", "bytes", "sha256", "path"] {
+            let mut bad = entry.clone();
+            bad[key] = json!("invalid");
+            save(bad);
+            assert!(resolve(Some(&manifest), None).is_err());
+        }
+        save(entry);
+        fs::remove_file(&path).unwrap();
+        assert!(resolve(Some(&manifest), None).is_err());
+        fs::write(&manifest, b"{").unwrap();
+        assert!(resolve(Some(&manifest), None).is_err());
+    }
+
     #[test]
     fn separated_and_bounded() {
         assert_eq!(

@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "productId": "shadowencoder",
+  "models": [
+    {
+      "id": "audiobox-pq",
+      "version": "fp32-v1",
+      "displayName": "Audiobox Aesthetics · PQ",
+      "description": "音质生产质量抽检，16 kHz 单声道，FP32 ONNX，仅输出 PQ。",
+      "runtimeIds": [
+        "ffmpeg",
+        "onnx-dml"
+      ],
+      "required": false,
+      "delivery": "verified-local-import",
+      "managerRedistribution": false,
+      "artifact": {
+        "filename": "pq.onnx",
+        "url": null,
+        "bytes": 387602601,
+        "sha256": "72f3cc04d2b371632f9aba6cd802fb59051043578bb4e99af882c214804369a2"
+      },
+      "buildInputs": [
+        {
+          "url": "https://huggingface.co/facebook/audiobox-aesthetics/resolve/9b1dd8e5df9af7216e836a98974fe3b82c56ded6/model.safetensors",
+          "bytes": 415472992,
+          "sha256": "a5a3c2412649cc2384ec525ffd5180ce6c4778f43bed6108e0a1303de04d014e"
+        },
+        {
+          "url": "https://huggingface.co/facebook/audiobox-aesthetics/resolve/9b1dd8e5df9af7216e836a98974fe3b82c56ded6/config.json",
+          "bytes": 492,
+          "sha256": "0b8eabc5ced92cefed116a3aca8f1e59d2a33dc4d376b9e86dfb9c072e1d280d"
+        },
+        {
+          "url": "https://codeload.github.com/facebookresearch/audiobox-aesthetics/zip/2618e9d451b456e9328b39495b5e6234678aa550",
+          "bytes": 738063,
+          "sha256": "9ba7f5e0bcef92974e98e89942a33da38ffe31a5bd0a04e103fe670ccab47d67"
+        }
+      ],
+      "license": {
+        "id": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/legalcode.en",
+        "notice": "docs/modules/quality-notices.txt",
+        "attribution": "Meta 及原作者，保留 UniLM MIT、来源、免责声明和转换修改说明",
+        "confirmation": "pq-cc-by-4-v1"
+      },
+      "installPath": "models/audiobox-pq/fp32-v1/pq.onnx",
+      "export": "SHADOW_MODEL_AUDIOBOX_PQ"
+    },
+    {
+      "id": "dover-plus-plus-technical",
+      "version": "841d2f90-technical-v1",
+      "displayName": "DOVER++ Technical · 独立非商业组件",
+      "description": "仅在独立环境生成技术头 JSON，Encoder 不加载权重或执行工具。",
+      "runtimeIds": [
+        "ffmpeg"
+      ],
+      "externalRuntime": "dover-technical-cpu",
+      "required": false,
+      "delivery": "upstream-or-user-file",
+      "managerRedistribution": false,
+      "artifact": {
+        "filename": "DOVER_plus_plus.pth",
+        "url": "https://huggingface.co/teowu/DOVER/resolve/841d2f90f8ed5e30e7d60213fd6b4354fd56b06c/DOVER_plus_plus.pth",
+        "bytes": 239825542,
+        "sha256": "7997cac660573daf54bd489cfc4d5d067ebd8bb32e68015e6ca155ae64972b9e"
+      },
+      "source": "https://github.com/VQAssessment/DOVER/tree/f1ddc96215bc7fbcf8f315c65d47905f339c3419",
+      "license": {
+        "id": "S-Lab-1.0",
+        "url": "https://github.com/VQAssessment/DOVER/blob/f1ddc96215bc7fbcf8f315c65d47905f339c3419/LICENSE",
+        "weightsLicense": "MIT",
+        "weightsCard": "https://huggingface.co/teowu/DOVER/tree/841d2f90f8ed5e30e7d60213fd6b4354fd56b06c",
+        "attribution": "Haoning Wu 等，保留 S-Lab、MIT 原文、版权与免责，禁止暗示背书",
+        "confirmation": "dover-nc-v1",
+        "nonCommercialOnly": true
+      },
+      "installPath": "models/dover-plus-plus-technical/841d2f90-technical-v1/DOVER_plus_plus.pth",
+      "export": null,
+      "resultProtocol": "dover++-technical-rgb7x7-32x2-fp32-v1"
+    }
+  ]
+}

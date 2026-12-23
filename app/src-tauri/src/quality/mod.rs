@@ -19,7 +19,7 @@ use std::{
     time::Instant,
 };
 
-const VERSION: &str = "quality-nr-v1.1";
+const VERSION: &str = "quality-nr-v1.2";
 
 fn video_accepted(base: &Path) -> bool {
     fs::read_to_string(base.join("dover-nc-v1")).is_ok_and(|s| s == video::SOURCE)
@@ -276,7 +276,7 @@ impl Scan<'_> {
                 "sampleRate":s["sample_rate"],"layout":s["channel_layout"],"duration":duration,
                 "model":if video {"DOVER++ Technical"}else{"Audiobox PQ"},"precision":"FP32","direction":"higher",
                 "weightSha256":if video {video::WEIGHT}else{audio::WEIGHT},"configSha256":(!video).then_some(audio::CONFIG),
-                "graphSha256":(!video).then_some(audio::GRAPH),"preprocessing":if video {"rgb7x7-32x2-v1"}else{"swr-16000-mean-mask10s-v1"},
+                "graphSha256":(!video).then_some(audio::GRAPH),"preprocessing":if video {"rgb7x7-32x2-v1"}else{"swr-16000-mean-mask10s-v2"},
                 "backend":null,"raw":null,"grade":null,"calibration":null,"score_100":null,"penalty":null,"deliveryScore":null,
                 "fidelity":null,"reference_id":null,"compliance":null,"p5":null,"planned":if video {3}else{0},"measured":0,
                 "coveredSeconds":0,"windows":[],"status":"unavailable","reason":null,"events":[]});
@@ -346,14 +346,7 @@ impl Scan<'_> {
                         &mut t,
                     )?;
                 } else {
-                    let origin = |v: &Value| {
-                        v.as_str()
-                            .and_then(|x| x.parse::<f64>().ok())
-                            .unwrap_or_default()
-                    };
-                    let offset =
-                        (origin(&s["start_time"]) - origin(&probe["format"]["start_time"])).max(0.);
-                    audio::score(self.job, &mut self.model, path, s, offset, &spans, &mut t)?;
+                    audio::score(self.job, &mut self.model, path, s, &spans, &mut t)?;
                 }
                 aggregate(&mut t, video);
                 Ok(())

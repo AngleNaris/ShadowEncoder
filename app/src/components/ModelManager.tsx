@@ -12,7 +12,7 @@ import qualityNotice from '../../../docs/modules/quality-notices.txt?raw';
 
 type Model = MattingModelEntry & { scales?: number[]; present: boolean; runtimeReady?: boolean; runtimeReason?: string; requirements?: string; downloadReason?: string | null };
 type Status = {
-  quality: { accepted: boolean; videoAccepted: boolean; present: boolean; bytes: number; sha256: string };
+  quality: { accepted: boolean; videoAccepted: boolean; present: boolean; bytes: number; sha256: string; managed?: boolean; managerError?: string | null };
   models: Model[];
   dir: string;
   runtime: string | null;
@@ -214,13 +214,13 @@ export function ModelManager({ onBusyChange }: { onBusyChange: (busy: boolean) =
         <section>
           <strong>Audiobox PQ · 音质</strong>
           <p>Meta 及原作者 · CC BY 4.0 · ShadowEncoder 转换为 FP32 ONNX，仅输出 PQ · {size(q.bytes)}</p>
-          <p>{q.present ? '已导入，运行前复验' : '未安装，请导入项目验证的离线图'} · {q.accepted ? '许可已确认' : '未确认许可'} · {runtimeReady ? 'CPU 环境就绪' : '请在 Manager 准备 ONNX Runtime'}</p>
+          <p>{q.managerError || (q.managed ? 'Manager 托管，运行前复验，修复或移除请前往 Manager' : q.present ? '已导入，运行前复验' : '未安装，可通过 Manager 准备或导入离线图')} · {q.accepted ? '许可已确认' : '未确认许可'} · {runtimeReady ? 'CPU 环境就绪' : '请在 Manager 准备 ONNX Runtime'}</p>
           <details><summary>来源、许可与 SHA-256</summary><pre>{qualityNotice}{'\n'}{q.sha256}</pre></details>
           <div className="quality-line">
             <ui.Button disabled={busy} onClick={() => void component(q.accepted ? 'revoke' : 'accept')}>{q.accepted ? '撤销许可确认' : '确认 CC BY 4.0'}</ui.Button>
-            <ui.Button disabled={busy || !q.accepted} onClick={() => void component('import')}>{q.present ? '重新导入' : '导入 ONNX'}</ui.Button>
-            {q.present && <><ui.Button disabled={busy || !q.accepted} onClick={() => void component('verify')}>校验</ui.Button>
-              <ui.Button disabled={busy} onClick={() => confirm === 'pq' ? void component('remove') : setConfirm('pq')}>{confirm === 'pq' ? '确认删除' : '删除模型'}</ui.Button></>}
+            {!q.managed && <ui.Button disabled={busy || !q.accepted} onClick={() => void component('import')}>{q.present ? '重新导入' : '导入 ONNX'}</ui.Button>}
+            {q.present && <ui.Button disabled={busy || !q.accepted} onClick={() => void component('verify')}>校验</ui.Button>}
+            {q.present && !q.managed && <ui.Button disabled={busy} onClick={() => confirm === 'pq' ? void component('remove') : setConfirm('pq')}>{confirm === 'pq' ? '确认删除' : '删除模型'}</ui.Button>}
           </div>
         </section>
         <section>
